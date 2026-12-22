@@ -22,6 +22,10 @@ if(NOT EXISTS "${_deps_config}")
 endif()
 include("${_deps_config}")
 
+# Unit tests: ctest --output-on-failure, from the build directory.
+enable_testing()
+add_subdirectory(tests/rest)
+
 option(ENABLE_DEBUG "Define DEBUG=1 (debug build)" OFF)
 option(ENABLE_NTT "Enable the NBA Tissot timing inspector (needs libntt)" OFF)
 
