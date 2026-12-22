@@ -3,19 +3,29 @@
     * asi2ip: A low jitter ASI to IP conversion tool, leveraging the DekTec ASI family of cards.
 	* nielsen_inspector: Find and extract nielsen codes (requires proprietary SDK).
     * scte35_inspector: Extract, parse and display SCTE35 data from MPEG-TS transport streams.
-    * bitrate_smoother: Take a burstly UDP stream in, output a smoother UDP stream.
+    * bitrate_smoother: Take a bursty UDP stream in, output a smoother UDP stream.
+    * caption_analyzer: Extract CEA608/708 captions and OP47/teletext subtitles, with dictionary checks, language detection and word counts.
     * clock_inspector: Analyze transport files, look for PTS/DTS/PCR abnormalities
-	* iat_tester: TOol to test network / kernel schedule streaming jitter performance.
+    * demux_inspector: Test harness for demuxing a stream from a file, UDP socket or NIC.
+    * ffmpeg_metadata: Report codecs, bitrates and stream metadata from TS or PCAP files.
+	* iat_tester: Tool to test network / kernel schedule streaming jitter performance.
     * igmp_join: Issue IGMP multicast joins
     * pcap2ts: Extract transport streams from pcap recordings.
+    * pat_inspector: Display one or every PAT in a transport stream. Useful for debugging version changes.
     * pes_inspector: Extract / parse PES headers from streams.
-	* sei_unregistered: Find unregistered SEI messages in a stransport stream.
+    * pid_drop: Remove or keep selected PIDs in a transport stream file.
+    * pmt_inspector: Display one or every PMT in a transport stream. Useful for debugging version changes.
+    * rtmp_analyzer: Decode a stream and report PTS/DTS intervals and audio/video clock drift (Linux only).
+    * sei_latency_inspector: Measure overall latency from LTN SEI timing data in live streams.
+	* sei_unregistered: Find unregistered SEI messages in a transport stream.
     * si_inspector: Extract detailed service information from SPTS / MPTS streams.
     * si_streammodel: Tool that demonstrates the libltntstools framework
     * slicer: For very large TS recordings, index the file by PCR then selectively extract
+    * smpte2038_inspector: Display SMPTE2038 packets from a file, UDP stream or NIC.
+    * splicer: Switch between two SPTS inputs with a clean output. Highly experimental, not for test or production use.
+    * srt_transmit: Play a transport file to a remote SRT receiver, rate controlled by PCR.
     * stream_verifier: Detect any kind of bit mangling or loss problems through transport.
     * tr101290_analyzer: Demonstrates how to use the framework. See nic_monitor also.
-    * udp_capture: Deprecated. Use nic_monitor tool instead.
 
 # LICENSE
 
@@ -89,8 +99,9 @@ Useful options:
 If an earlier autotools build left `src/clock_inspector_ws_html.h` behind,
 delete it; otherwise it is used instead of the header CMake generates.
 
-The autotools build (`./autogen.sh --build && ./configure && make`) is still
-present but expects the ltntstools-build-environment layout
+ltntstools has migrated from autotools to CMake; use the CMake build above. The
+old autotools files (`autogen.sh`, `configure.ac`, `Makefile.am`) are still in
+the tree, but they expect the ltntstools-build-environment layout
 (`../../target-root`, `../../ffmpeg`) rather than the step 2 output.
 
 ### Build prerequisites
