@@ -4,15 +4,26 @@
 	* nielsen_inspector: Find and extract nielsen codes (requires proprietary SDK).
     * scte35_inspector: Extract, parse and display SCTE35 data from MPEG-TS transport streams.
     * bitrate_smoother: Take a burstly UDP stream in, output a smoother UDP stream.
+    * caption_analyzer: Extract CEA608/708 captions and OP47/teletext subtitles, with dictionary checks, language detection and word counts.
     * clock_inspector: Analyze transport files, look for PTS/DTS/PCR abnormalities
+    * demux_inspector: Test harness for demuxing a stream from a file, UDP socket or NIC.
+    * ffmpeg_metadata: Report codecs, bitrates and stream metadata from TS or PCAP files.
 	* iat_tester: TOol to test network / kernel schedule streaming jitter performance.
     * igmp_join: Issue IGMP multicast joins
     * pcap2ts: Extract transport streams from pcap recordings.
+    * pat_inspector: Display one or every PAT in a transport stream. Useful for debugging version changes.
     * pes_inspector: Extract / parse PES headers from streams.
+    * pid_drop: Remove or keep selected PIDs in a transport stream file.
+    * pmt_inspector: Display one or every PMT in a transport stream. Useful for debugging version changes.
+    * rtmp_analyzer: Decode a stream and report PTS/DTS intervals and audio/video clock drift (Linux only).
+    * sei_latency_inspector: Measure overall latency from LTN SEI timing data in live streams.
 	* sei_unregistered: Find unregistered SEI messages in a stransport stream.
     * si_inspector: Extract detailed service information from SPTS / MPTS streams.
     * si_streammodel: Tool that demonstrates the libltntstools framework
     * slicer: For very large TS recordings, index the file by PCR then selectively extract
+    * smpte2038_inspector: Display SMPTE2038 packets from a file, UDP stream or NIC.
+    * splicer: Switch between two SPTS inputs with a clean output. Highly experimental, not for test or production use.
+    * srt_transmit: Play a transport file to a remote SRT receiver, rate controlled by PCR.
     * stream_verifier: Detect any kind of bit mangling or loss problems through transport.
     * tr101290_analyzer: Demonstrates how to use the framework. See nic_monitor also.
     * udp_capture: Deprecated. Use nic_monitor tool instead.
@@ -85,6 +96,8 @@ Useful options:
                                   (default: ../sdk-nielsen/package).
     -DENABLE_DEBUG=ON             Define DEBUG=1.
     -DLTNTSTOOLS_INSTALL_RPATH=.. RPATH of the installed binary.
+    -DLTNTSTOOLS_BUILD_TESTS=OFF  Don't build the unit tests (default: ON).
+    -DLTNTSTOOLS_SANITIZE=<type>  address (ASan + UBSan) or thread (TSan).
 
 If an earlier autotools build left `src/clock_inspector_ws_html.h` behind,
 delete it; otherwise it is used instead of the header CMake generates.
@@ -92,6 +105,22 @@ delete it; otherwise it is used instead of the header CMake generates.
 The autotools build (`./autogen.sh --build && ./configure && make`) is still
 present but expects the ltntstools-build-environment layout
 (`../../target-root`, `../../ffmpeg`) rather than the step 2 output.
+
+### Unit tests
+
+The tests cover the `tstools_nic_monitor` UI modules and run without a terminal.
+They are built by the CMake build only:
+
+    cmake --build build
+    cd build && ctest --output-on-failure
+
+For sanitizer runs, use a separate build directory:
+
+    cmake -S . -B build-asan -DLTNTSTOOLS_SANITIZE=address
+    cmake -S . -B build-tsan -DLTNTSTOOLS_SANITIZE=thread
+
+The `deps/` libraries are not instrumented, so ThreadSanitizer can miss races
+inside them or report false positives through their callbacks.
 
 ### Build prerequisites
 
@@ -101,6 +130,66 @@ present but expects the ltntstools-build-environment layout
 On macOS:
 
     brew install cmake autoconf automake libtool pkg-config
+
+## tstools_nic_monitor interactive console
+
+Start the console with `-M`. It needs a terminal of at least 40 columns by 8 rows:
+
+    tstools_nic_monitor -i eth0 -M
+
+Streams are listed at the top and reports appear below them. Press `h` for help.
+
+One stream is always under the cursor, and any number can be tagged (marked `*`).
+Report, record, forward and hide commands act on the tagged streams, or on the
+cursor stream when nothing is tagged.
+
+Moving around:
+
+    Up Down, j k        Move the cursor, or scroll the focused view
+    PgUp PgDn           Page up / down
+    Home End, g G       Top / bottom
+    Left Right          Scroll sideways on narrow terminals
+    Tab, Shift-Tab      Cycle focus between the list and the detail views
+    Esc                 Back to the list, or clear tags when already there
+
+Detail windows (one per stream, up to 8 shown at once):
+
+    Enter               Open a window for the cursor stream, or focus it
+    x                   Close the focused window
+    + -                 Resize the focused window, or the list/detail split
+    z                   Full screen on / off
+
+With no windows open, the detail panel shows reports for the tagged streams, or
+for the cursor stream when nothing is tagged.
+
+Reports:
+
+    P  PID traffic      C  Clock            M  PSIP model
+    L  Stream log       I  IAT histogram    s  Socket/process
+    T  TR101290         3  SCTE-35          J  JSON probe
+
+Streams and recording:
+
+    Space               Tag / untag the cursor stream
+    S, D                Tag all streams / clear tags
+    H, U                Hide streams / unhide all
+    R                   Start / stop recording
+    @                   Record in segments or a single file
+    $                   Record as TS or PCAP
+    F                   Forward to a --udp-forwarder destination
+
+Other:
+
+    r                   Reset statistics
+    f                   Freeze / resume the display
+    m                   Mouse on / off
+    h, ?, F1            Help
+    q, F10              Quit
+
+The mouse is on by default. Click a stream to select it, double-click to open or
+close its detail window, and use the wheel to scroll the view under the pointer.
+To select text while the mouse is on, hold Shift (Option in some macOS
+terminals). Start with `--no-mouse` to leave the mouse off.
 
 ## tstools_nic_monitor REST API
 
@@ -150,7 +239,7 @@ Pretty-print responses with `jq`:
     curl -s http://127.0.0.1:9601/api/scte35 | jq .
     curl -s -X POST http://127.0.0.1:9601/api/reset | jq .
 
-`/api/transport-streams` reports each detected stream's protocol type, source and destination addresses, bitrate, transport packet count, CC error count, IAT high water mark, and flags. Its top-level `iatThresholdMs` value reports the configured `-I` warning threshold, and `flagDefinitions` describes the per-stream `flags` string so applications can interpret the same warning indicators shown in the curses UI. `/api/transport-pids` reports the per-PID statistics for each stream, matching the PID report exposed by the interactive `P` command. `/api/stream-models`, `/api/stream-logs`, `/api/iat-histograms`, and `/api/clock-reports` expose the same data families as the interactive `M`, `L`, `I`, and `C` reports. `/api/scte35` exposes SCTE-35 PIDs and decoded SCTE-35 sections retained during the last three hours. `POST /api/reset` resets the same statistics as the interactive `r` command.
+`/api/transport-streams` reports each detected stream's protocol type, source and destination addresses, bitrate, transport packet count, CC error count, IAT high water mark, and flags. Its top-level `iatThresholdMs` value reports the configured `-I` warning threshold, and `flagDefinitions` describes the per-stream `flags` string so applications can interpret the same warning indicators shown in the curses UI. Each stream also has three booleans describing the interactive console: `tagged`, `cursor` (always false without `-M`), and `selected`, which means the next console command would act on that stream. `/api/transport-pids` reports the per-PID statistics for each stream, matching the PID report exposed by the interactive `P` command. `/api/stream-models`, `/api/stream-logs`, `/api/iat-histograms`, and `/api/clock-reports` expose the same data families as the interactive `M`, `L`, `I`, and `C` reports. `/api/scte35` exposes SCTE-35 PIDs and decoded SCTE-35 sections retained during the last three hours. `POST /api/reset` resets the same statistics as the interactive `r` command.
 
 ## tstools_nic_monitor MCP Server
 
