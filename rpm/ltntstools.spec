@@ -77,6 +77,7 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
 * Tue Dec 22 2026 Steven Toth <steven.toth@ltnglobal.com>
 - v1.53.0 - DEVELOPMENT
   tstools_nic_monitor: fix invalid JSON served at /openapi.json
+  tstools_nic_monitor: MCP find_streams_with_errors no longer returns healthy streams
 
 * Tue Dec 22 2026 Steven Toth <steven.toth@ltnglobal.com>
 - v1.52.0

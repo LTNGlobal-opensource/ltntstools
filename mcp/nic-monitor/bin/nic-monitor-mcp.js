@@ -4,6 +4,10 @@ const DEFAULT_BASE_URL = "http://127.0.0.1:9601";
 const SERVER_NAME = "ltntstools-nic-monitor-mcp";
 const SERVER_VERSION = "0.1.0";
 
+// Flags that describe normal state rather than a problem: "-" is an unset
+// position, "T" is a transport stream payload, "E" is encrypted SRT.
+const INFORMATIONAL_FLAGS = new Set(["-", "T", "E"]);
+
 const baseUrl = normalizeBaseUrl(process.env.NIC_MONITOR_REST_URL || DEFAULT_BASE_URL);
 
 const tools = [
@@ -186,7 +190,7 @@ const tools = [
   },
   {
     name: "find_streams_with_errors",
-    description: "Find streams with CC errors, high IAT, warning flags, or SRT retransmissions. Results include iatThresholdMs, warning flag definitions, and interpreted warningFlags per stream.",
+    description: "Find streams with CC errors, high IAT, warning flags, or SRT retransmissions. The informational T (transport stream) and E (encrypted SRT) flags do not count as warnings. Results include iatThresholdMs, warning flag definitions, and interpreted warningFlags per stream.",
     inputSchema: {
       type: "object",
       properties: {
@@ -198,11 +202,11 @@ const tools = [
         iatThresholdMs: {
           type: "integer",
           minimum: 0,
-          description: "Optional IAT high-water threshold in milliseconds."
+          description: "Also match streams whose IAT high-water mark is at least this many milliseconds. When omitted, only the I flag (the monitor's -I threshold) matches on IAT."
         },
         includeWarnings: {
           type: "boolean",
-          description: "Include streams with non-empty warning flags. Defaults to true."
+          description: "Include streams with a warning flag set, other than the informational T and E flags. Defaults to true."
         },
         includeSrtRetransmissions: {
           type: "boolean",
@@ -645,7 +649,7 @@ async function findStreamsWithErrors(args) {
     if (hasIatThreshold && (stream.iatHighWaterMarkMs || 0) >= args.iatThresholdMs) {
       return true;
     }
-    if (includeWarnings && String(stream.flags || "").trim().length > 0) {
+    if (includeWarnings && stream.warningFlags.some(flag => !INFORMATIONAL_FLAGS.has(flag.symbol))) {
       return true;
     }
     if (includeSrtRetransmissions && (stream.srtRetransmissions || 0) > 0) {

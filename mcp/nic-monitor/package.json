@@ -9,7 +9,8 @@
   },
   "scripts": {
     "start": "node ./bin/nic-monitor-mcp.js",
-    "smoke": "node ./bin/nic-monitor-mcp.js --smoke-test"
+    "smoke": "node ./bin/nic-monitor-mcp.js --smoke-test",
+    "test": "node --test test/*.test.js"
   },
   "engines": {
     "node": ">=18"

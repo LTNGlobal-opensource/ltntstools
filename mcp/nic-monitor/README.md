@@ -118,7 +118,10 @@ Use an absolute path in your MCP client config:
   `warningFlags`.
 - `find_streams_with_errors`: filters streams with CC errors, IAT threshold
   hits, warning flags, or SRT retransmissions, and includes `iatThresholdMs`
-  and the warning flag definitions in the result.
+  and the warning flag definitions in the result. The `T` (transport stream)
+  and `E` (encrypted SRT) flags are informational and don't count as warnings.
+  IAT matches on the `I` flag, set when the monitor's `-I` threshold is
+  exceeded; pass `iatThresholdMs` to also match a threshold of your own.
 - `reset_statistics`: calls `POST /api/reset`.
 
 ## Resources
