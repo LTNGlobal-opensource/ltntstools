@@ -75,6 +75,10 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
 
 %changelog
 * Tue Dec 22 2026 Steven Toth <steven.toth@ltnglobal.com>
+- v1.53.0 - DEVELOPMENT
+  tstools_nic_monitor: fix invalid JSON served at /openapi.json
+
+* Tue Dec 22 2026 Steven Toth <steven.toth@ltnglobal.com>
 - v1.52.0
   tstools_nic_monitor: Added a Node MCP server for Codex/agent access to live monitor data through the REST API.
   tstools_nic_monitor: Added REST endpoints for the interactive M stream model, L stream log, I IAT histogram, and C clock reports.
