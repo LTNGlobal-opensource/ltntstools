@@ -111,6 +111,9 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_splicer: Exit with an error when an input can't be opened, instead of continuing without it. Fix crashes with -P before -i, or too many -i or -P.
   tstools_nic_monitor: Support capture from ethernet interfaces on MacOS, not just loopback. Files and SRT urls now work on MacOS too.
   tstools_smpte2038_inspector: Exit with an error when a network interface can't be opened.
+  libltntstools: Fix a heap overflow and an out of bounds read on malformed sections, and lost SCTE35 sections larger than 366 bytes.
+  libltntstools: Improve robustness of clock wrap handling, and fix the SEI payload type read from HEVC streams.
+  build: Rebuild libltntstools automatically when its submodule changes.
 
 * Tue Dec 22 2026 Steven Toth <steven.toth@ltnglobal.com>
 - v1.52.0

@@ -168,6 +168,18 @@ ltn_dep(libltntstools BUILD_IN_SOURCE
   BUILD_COMMAND     ${_make}
   INSTALL_COMMAND   ${MAKE_EXECUTABLE} install)
 
+#    Moving the submodule to a new commit (or editing it) changes these files,
+#    which re-stages and rebuilds the library in an existing build tree.
+#    Otherwise the build would silently keep using the previous version.
+file(GLOB_RECURSE _ltntstools_sources CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/libltntstools/src/*.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/libltntstools/src/*.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/libltntstools/src/Makefile.am")
+ExternalProject_Add_StepDependencies(libltntstools download
+  ${_ltntstools_sources}
+  "${CMAKE_CURRENT_SOURCE_DIR}/libltntstools/Makefile.am"
+  "${CMAKE_CURRENT_SOURCE_DIR}/libltntstools/configure.ac")
+
 # 2. librdkafka (shared). OpenSSL is built after this step, so SSL support
 #    is disabled rather than silently picking up a system OpenSSL.
 #    On macOS, use the bundled lz4 and drop zstd so it does not link

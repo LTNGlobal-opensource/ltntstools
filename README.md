@@ -66,7 +66,9 @@ Useful options:
                               stopping at the first failure.
     -DDEPS_JOBS=<n>           Parallel jobs used inside each dependency build.
 
-After moving a submodule to a new commit, delete
+After pulling a change that moves a submodule, repeat the `git submodule update`
+commands from step 1, then rebuild the dependencies. libltntstools is rebuilt
+automatically when its sources change. For any other submodule, first delete
 `build-deps/<name>/src/<name>-stamp/<name>-download` (or use a fresh build
 directory) so the new sources are copied in.
 
