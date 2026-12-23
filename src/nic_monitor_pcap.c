@@ -1,4 +1,5 @@
 #include "nic_monitor.h"
+#include "pcap-udp.h"
 
 #define QUEUE_MIN (8 * 1024)
 
@@ -764,49 +765,20 @@ static void pcap_io_process(struct tool_context_s *ctx, const struct pcap_pkthdr
 {
 	int isRTP = 0;
 
-	if (h->caplen < sizeof(struct ether_header) + sizeof(struct iphdr) + sizeof(struct udphdr))
+	/* Finds the ethernet, or on MacOS loopback, header. Everything we read below must stay
+	 * within the bytes that were captured (caplen), which can be less than the packet's
+	 * original length on the wire (len), or than its UDP header claims.
+	 */
+	struct pcap_udp_s u;
+	if (pcap_udp_parse(pkt, h->caplen, &u) < 0)
 		return;
 
 	struct ether_header *eth = (struct ether_header *)pkt;
-#ifdef __APPLE__
 	{
-		/* MacOS doesn't give us an etherher, but a loophead 4 byte header instead */
-		struct iphdr *iphdr = (struct iphdr *)((u_char *)pkt + 4);
-		if (*(pkt + 4) != 0x45) /* Check this is a IP header version 4, 20 bytes long */
-			return;
-#endif
-#ifdef __linux__
-	if (ntohs(eth->ether_type) == ETHERTYPE_IP) {
-		struct iphdr *ip = (struct iphdr *)((u_char *)eth + sizeof(struct ether_header));
-#endif
-
-#ifdef __APPLE__
-		if (ip->ip_p != IPPROTO_UDP)
-			return;
-#endif
-#ifdef __linux__
-		if (ip->protocol != IPPROTO_UDP)
-			return;
-#endif
-
-		struct udphdr *udp = (struct udphdr *)((u_char *)ip + sizeof(struct iphdr));
-		uint8_t *ptr = (uint8_t *)((uint8_t *)udp + sizeof(struct udphdr));
-
-		/* Only h->caplen bytes are guaranteed present in pkt (h->len is the
-		 * original on-wire length and can exceed caplen when snaplen truncates
-		 * a packet), so every direct read of ptr[] below must stay within the
-		 * bytes actually captured after the ether/ip/udp headers.
-		 */
-		int availPayload = (int)h->caplen -
-			(int)(sizeof(struct ether_header) + sizeof(struct iphdr) + sizeof(struct udphdr));
-		if (availPayload < 0)
-			availPayload = 0;
-#ifdef __APPLE__
-		/* Apple streams via loopback don't have an ethernet header, they have a 02 00 00 00 header */
-		if (*(pkt + 0) == 0x02 && *(pkt + 1) == 0x00 && *(pkt + 2) == 0x00 && *(pkt + 3) == 0x00) {
-			availPayload = (int)h->caplen - (int)(4 + sizeof(struct iphdr) + sizeof(struct udphdr));
-		}
-#endif
+		struct iphdr *ip = (struct iphdr *)u.ip;
+		struct udphdr *udp = (struct udphdr *)u.udp;
+		uint8_t *ptr = (uint8_t *)u.data;
+		int availPayload = u.dataBytes;
 
 		if (ctx->verbose) {
 			struct in_addr dstaddr, srcaddr;
@@ -882,50 +854,20 @@ void pcap_update_statistics(struct tool_context_s *ctx, const struct pcap_pkthdr
 { 
 	enum payload_type_e payloadType = PAYLOAD_UNDEFINED;
 
-	if (h->caplen < sizeof(struct ether_header) + sizeof(struct iphdr) + sizeof(struct udphdr))
+	/* Finds the ethernet, or on MacOS loopback, header. Everything we read below must stay
+	 * within the bytes that were captured (caplen), which can be less than the packet's
+	 * original length on the wire (len), or than its UDP header claims.
+	 */
+	struct pcap_udp_s u;
+	if (pcap_udp_parse(pkt, h->caplen, &u) < 0)
 		return;
 
 	struct ether_header *ethhdr = (struct ether_header *)pkt;
-#ifdef __APPLE__
 	{
-		/* MacOS doesn't give us an etherher, but a loophead 4 byte header instead */
-		struct iphdr *iphdr = (struct iphdr *)((u_char *)pkt + 4);
-		if (*(pkt + 4) != 0x45) /* Check this is a IP header version 4, 20 bytes long */
-			return;
-#endif
-#ifdef __linux__
-	if (ntohs(ethhdr->ether_type) == ETHERTYPE_IP) {
-		struct iphdr *iphdr = (struct iphdr *)((u_char *)ethhdr + sizeof(struct ether_header));
-#endif
-
-#ifdef __APPLE__
-		if (iphdr->ip_p != IPPROTO_UDP)
-			return;
-#endif
-#ifdef __linux__
-		if (iphdr->protocol != IPPROTO_UDP)
-			return;
-#endif
-
-		struct udphdr *udphdr = (struct udphdr *)((u_char *)iphdr + sizeof(struct iphdr));
-		uint8_t *ptr = (uint8_t *)((uint8_t *)udphdr + sizeof(struct udphdr));
-
-		/* Only h->caplen bytes are guaranteed present in pkt (h->len is the
-		 * original on-wire length and can exceed caplen when snaplen truncates
-		 * a packet), so bound every direct read of ptr[] below to what was
-		 * actually captured after the ether/ip/udp headers.
-		 */
-		int availPayload = (int)h->caplen -
-			(int)(sizeof(struct ether_header) + sizeof(struct iphdr) + sizeof(struct udphdr));
-#ifdef __APPLE__
-		/* Apple streams via loopback don't have an ethernet header, they have a 02 00 00 00 header */
-		if (*(pkt + 0) == 0x02 && *(pkt + 1) == 0x00 && *(pkt + 2) == 0x00 && *(pkt + 3) == 0x00) {
-			availPayload = (int)h->caplen - (int)(4 + sizeof(struct iphdr) + sizeof(struct udphdr));
-		}
-#endif
-
-		if (availPayload < 0)
-			availPayload = 0;
+		struct iphdr *iphdr = (struct iphdr *)u.ip;
+		struct udphdr *udphdr = (struct udphdr *)u.udp;
+		uint8_t *ptr = (uint8_t *)u.data;
+		int availPayload = u.dataBytes;
 
 		if (ctx->verbose > 2) {
 			struct in_addr dstaddr, srcaddr;
