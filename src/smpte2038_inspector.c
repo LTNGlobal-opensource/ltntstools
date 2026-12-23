@@ -387,7 +387,8 @@ static void *_avio_raw_callback_status(void *userContext, enum source_avio_statu
 	return NULL;
 }
 
-static void process_avio_input(struct tool_ctx_s *ctx)
+/* Returns 0 once the input ends or the user stops us, else -1 if it can't be opened. */
+static int process_avio_input(struct tool_ctx_s *ctx)
 {
 	if (strcasestr(ctx->iname, "rtp://")) {
 		ctx->isRTP = 1;
@@ -399,9 +400,9 @@ static void process_avio_input(struct tool_ctx_s *ctx)
 
 	void *srcctx = NULL;
 	int ret = ltntstools_source_avio_alloc(&srcctx, ctx, &cbs, ctx->iname);
-	if (ret < 0) {
+	if (ret != 0) { /* A url that can't be opened returns 1, not a negative value. */
 		fprintf(stderr, "-i syntax error\n");
-		return;
+		return -1;
 	}
 
 	while (gRunning) {
@@ -409,6 +410,7 @@ static void process_avio_input(struct tool_ctx_s *ctx)
 	}
 
 	ltntstools_source_avio_free(srcctx);
+	return 0;
 }
 
 int smpte2038_inspector(int argc, char *argv[])
@@ -418,7 +420,7 @@ int smpte2038_inspector(int argc, char *argv[])
 	ctx->verbose = 1;
 	ctx->mode = MODE_SOURCE_AVIO;
 
-	int ch;
+	int ch, ret = 0;
 
 	while ((ch = getopt(argc, argv, "?hvi:F:P:")) != -1) {
 		switch (ch) {
@@ -465,7 +467,7 @@ int smpte2038_inspector(int argc, char *argv[])
 
 	if (ctx->mode == MODE_SOURCE_AVIO) {
 		printf("Mode: AVIO\n");
-		process_avio_input(ctx);
+		ret = process_avio_input(ctx);
 	} else
 	if (ctx->mode == MODE_SOURCE_PCAP) {
 		printf("Mode: PCAP\n");
@@ -480,5 +482,5 @@ int smpte2038_inspector(int argc, char *argv[])
 		ltntstools_streammodel_free(ctx->sm);
 	}
 
-	return 0;
+	return ret < 0 ? 1 : 0;
 }
