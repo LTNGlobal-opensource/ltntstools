@@ -1,4 +1,6 @@
 
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <sys/resource.h>
@@ -1936,9 +1938,19 @@ static int processArguments(struct tool_context_s *ctx, int argc, char *argv[])
 				ctx->file_write_interval = 1;
 			break;
 		case 't':
-			time(&ctx->endTime);
-			ctx->endTime += atoi(optarg);
+		{
+			char *end;
+			errno = 0;
+			long seconds = strtol(optarg, &end, 10);
+			if (end == optarg || *end || errno || seconds < 0 || seconds > INT_MAX) {
+				usage(argv[0]);
+				fprintf(stderr, "\nError, -t must be a number of seconds, or 0 for unlimited.\n\n");
+				exit(1);
+			}
+			/* An endTime of 0 is unlimited */
+			ctx->endTime = seconds ? time(NULL) + seconds : 0;
 			break;
+		}
 		case 'v':
 			ctx->verbose++;
 			break;

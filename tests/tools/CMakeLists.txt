@@ -52,6 +52,22 @@ ltntstools_tool_test(test_splicer_input LIBS avformat avcodec avutil SOURCES
   ${PROJECT_SOURCE_DIR}/src/splicer-output.c
   ${PROJECT_SOURCE_DIR}/src/splicer-codecs.c)
 ltntstools_tool_test(test_nic_monitor_capture LIBS avformat avcodec avutil)
+
+# The complete tool, to reach its argument parser.
+find_package(CURL REQUIRED)
+find_package(Curses REQUIRED)
+find_library(PCAP_LIBRARY pcap)
+file(GLOB _nic_monitor ${PROJECT_SOURCE_DIR}/src/nic_monitor_*.c)
+ltntstools_tool_test(test_nic_monitor_args LIBS json-c klscte35 dvbpsi avformat avcodec avutil SOURCES
+  ${_nic_monitor}
+  ${PROJECT_SOURCE_DIR}/src/base64.c
+  ${PROJECT_SOURCE_DIR}/src/hash_index.c
+  ${PROJECT_SOURCE_DIR}/src/parsers.c
+  ${PROJECT_SOURCE_DIR}/src/source-rcts.c
+  ${PROJECT_SOURCE_DIR}/src/utils.c)
+target_include_directories(test_nic_monitor_args PRIVATE ${CURSES_INCLUDE_DIRS})
+target_link_libraries(test_nic_monitor_args PRIVATE CURL::libcurl ${CURSES_LIBRARIES} ${PCAP_LIBRARY})
+
 ltntstools_tool_test(test_clock_inspector_pes LIBS avformat avcodec avutil SOURCES
   ${PROJECT_SOURCE_DIR}/src/kl-lineartrend.c)
 

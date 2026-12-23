@@ -115,6 +115,7 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_sei_unregistered: Exit with an error when the input can't be opened, and exit at the end of a file, instead of hanging. The -P report is now displayed.
   tstools_pes_inspector: Exit with an error when the input can't be opened, instead of hanging.
   tstools_splicer: Exit with an error when an input can't be opened, instead of continuing without it. Fix crashes with -P before -i, or too many -i or -P.
+  tstools_nic_monitor: With -t 0, run until stopped, instead of exiting immediately. Report an error for an invalid -t.
   tstools_nic_monitor: Support capture from ethernet interfaces on MacOS, not just loopback. Files and SRT urls now work on MacOS too.
   tstools_smpte2038_inspector: Exit with an error when a network interface can't be opened.
   tstools_clock_inspector2: New tool. The same as tstools_clock_inspector, but using the clock analyzer in libltntstools, to compare them.
