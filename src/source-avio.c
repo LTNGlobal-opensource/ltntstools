@@ -31,9 +31,10 @@ static void *avio_thread_func(void *p)
 {
 	struct source_avio_ctx_s *ctx = p;
 
+	/* The other flags start at 0. Don't clear them here: free() may already have asked us
+	 * to terminate, before this thread first ran, and would then wait forever.
+	 */
 	ctx->threadRunning = 1;
-	ctx->threadTerminate = 0;
-	ctx->threadTerminated = 0;
 
 	ltnpthread_setname_np(ctx->threadId, "tstools-avio");
 

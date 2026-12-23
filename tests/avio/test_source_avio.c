@@ -84,6 +84,25 @@ static void read_file(int packets, int extraBytes, int rtp, int first)
 	}
 }
 
+/* Freeing a source right after opening it, often before its thread has run at all, must
+ * still stop the thread. /dev/zero never ends, so a missed request to stop hangs the test.
+ */
+static void ignore_raw(void *userContext, const uint8_t *pkts, int packetCount, struct timeval *ts) { }
+static void ignore_status(void *userContext, enum source_avio_status_e status) { }
+static void test_free_after_open(void)
+{
+	alarm(20);
+	for (int i = 0; i < 500; i++) {
+		struct ltntstools_source_avio_callbacks_s cbs = { 0 };
+		cbs.raw = ignore_raw;
+		cbs.status = ignore_status;
+		void *hdl = NULL;
+		CHECK(ltntstools_source_avio_alloc(&hdl, NULL, &cbs, "/dev/zero") == 0);
+		ltntstools_source_avio_free(hdl);
+	}
+	alarm(0);
+}
+
 int main(void)
 {
 	/* Every possible length of the last read, with and without a partial packet */
@@ -96,6 +115,8 @@ int main(void)
 	/* RTP: the first 7 packets are used up while detecting it. */
 	for (int i = 0; i < 7; i++)
 		read_file(70 + i, 0, 1, 7);
+
+	test_free_after_open();
 
 	printf("%d failures\n", failures);
 	return failures ? 1 : 0;

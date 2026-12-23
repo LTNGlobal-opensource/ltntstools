@@ -25,6 +25,7 @@
 #include "ffmpeg-includes.h"
 #include "source-avio.h"
 #include "source-pcap.h"
+#include "pcap-udp.h"
 #include "xorg-list.h"
 #include "utils.h"
 #include "codecs.h"
@@ -671,87 +672,23 @@ static void *_avio_raw_callback_status(void *userContext, enum source_avio_statu
 }
 
 
-#ifdef __APPLE__
-#define iphdr ip
-#endif
-
 static void *source_pcap_raw_cb(void *userContext, const struct pcap_pkthdr *hdr, const u_char *pkt)
 {
 	struct stream_s *src = (struct stream_s *)userContext;
 	struct tool_ctx_s *ctx = src->ctx;
 
-	if (hdr->len < sizeof(struct ether_header) + sizeof(struct iphdr) + sizeof(struct udphdr))
+	/* Only caplen bytes are present in pkt, whatever the packet's headers claim. */
+	struct pcap_udp_s u;
+	if (pcap_udp_parse(pkt, hdr->caplen, &u) < 0)
 		return NULL;
 
-#ifdef __APPLE__
-	{
-		/* MacOS doesn't give us an etherher, but a loophead 4 byte header instead */
-		struct iphdr *iphdr = (struct iphdr *)((u_char *)pkt + 4);
-		if (*(pkt + 4) != 0x45) /* Check this is a IP header version 4, 20 bytes long */
-			return NULL;
-#endif
-#ifdef __linux__
-	struct ether_header *ethhdr = (struct ether_header *)pkt;
-	if (ntohs(ethhdr->ether_type) == ETHERTYPE_IP) {
-		struct iphdr *iphdr = (struct iphdr *)((u_char *)ethhdr + sizeof(struct ether_header));
-#endif
+	if (ctx->verbose > 2)
+		pcap_udp_print(&u);
 
-#ifdef __APPLE__
-		if (iphdr->ip_p != IPPROTO_UDP)
-			return NULL;
-#endif
-#ifdef __linux__
-		if (iphdr->protocol != IPPROTO_UDP)
-			return NULL;
-#endif
+	if (u.payloadBytes < 188)
+		return NULL; /* No complete transport packets */
 
-		struct udphdr *udphdr = (struct udphdr *)((u_char *)iphdr + sizeof(struct iphdr));
-		uint8_t *ptr = (uint8_t *)((uint8_t *)udphdr + sizeof(struct udphdr));
-
-		if (ctx->verbose > 2) {
-			struct in_addr dstaddr, srcaddr;
-#ifdef __APPLE__
-			srcaddr.s_addr = iphdr->ip_src.s_addr;
-			dstaddr.s_addr = iphdr->ip_dst.s_addr;
-			char src[24], dst[24];
-			snprintf(src, sizeof(src), "%s:%d", inet_ntoa(srcaddr), ntohs(udphdr->uh_sport));
-			snprintf(dst, sizeof(dst), "%s:%d", inet_ntoa(dstaddr), ntohs(udphdr->uh_dport));
-#endif
-#ifdef __linux__
-			srcaddr.s_addr = iphdr->saddr;
-			dstaddr.s_addr = iphdr->daddr;
-			char src[24], dst[24];
-			snprintf(src, sizeof(src), "%s:%d", inet_ntoa(srcaddr), ntohs(udphdr->source));
-			snprintf(dst, sizeof(dst), "%s:%d", inet_ntoa(dstaddr), ntohs(udphdr->dest));
-#endif
-
-			printf("%s -> %s : %4d : %02x %02x %02x %02x\n",
-				
-				src, dst,
-#ifdef __linux__
-				ntohs(udphdr->len),
-#endif
-#ifdef __APPLE__
-				ntohs(udphdr->uh_ulen),
-#endif
-				ptr[0], ptr[1], ptr[2], ptr[3]);
-		}
-
-#ifdef __linux__
-		int lengthPayloadBytes = ntohs(udphdr->len) - sizeof(struct udphdr);
-#endif
-#ifdef __APPLE__
-		int lengthPayloadBytes = ntohs(udphdr->uh_ulen) - sizeof(struct udphdr);
-#endif
-		
-		if ((lengthPayloadBytes > 12) && ((lengthPayloadBytes - 12) % 188 == 0)) {
-			/* It's RTP */
-			ptr += 12;
-			lengthPayloadBytes -= 12;
-		}
-
-		ltntstools_pes_extractor_write(src->pe, ptr, lengthPayloadBytes / 188);
-	}
+	ltntstools_pes_extractor_write(src->pe, u.payload, u.payloadBytes / 188);
 
 	return NULL;
 }
@@ -761,18 +698,21 @@ static struct ltntstools_source_pcap_callbacks_s pcap_callbacks =
     .raw = (ltntstools_source_pcap_raw_callback)source_pcap_raw_cb,
 };
 
-static void process_pcap_input(struct stream_s *src)
+/* Returns 0 on success, else -1 if the interface can't be opened. */
+static int process_pcap_input(struct stream_s *src)
 {
 	//struct tool_ctx_s *ctx = src->ctx;
 
 	if (ltntstools_source_pcap_alloc(&src->src_pcap, src, &pcap_callbacks, src->iname, src->pcap_filter, (1024 * 1024 * 4)) < 0) {
 		fprintf(stderr, "Failed to open source_pcap interface, check permissions (sudo) or syntax.\n");
-		return;
+		return -1;
 	}
 
+	return 0;
 }
 
-static void process_avio_input(struct stream_s *src)
+/* Returns 0 on success, else -1 if the url can't be opened. */
+static int process_avio_input(struct stream_s *src)
 {
 	//struct tool_ctx_s *ctx = src->ctx;
 
@@ -784,13 +724,14 @@ static void process_avio_input(struct stream_s *src)
 	cbs.raw = (ltntstools_source_avio_raw_callback)_avio_raw_callback;
 	cbs.status = (ltntstools_source_avio_raw_callback_status)_avio_raw_callback_status;
 
-	void *srcctx = NULL;
-	int ret = ltntstools_source_avio_alloc(&srcctx, src, &cbs, src->iname);
-	if (ret < 0) {
-		fprintf(stderr, "-i syntax error\n");
-		return;
+	/* Keep the handle, stop_source() needs it to stop the reader thread. */
+	int ret = ltntstools_source_avio_alloc(&src->avio_ctx, src, &cbs, src->iname);
+	if (ret != 0) { /* A url that can't be opened returns 1, not a negative value. */
+		fprintf(stderr, "%s syntax error\n", src->nr == 1 ? "-i" : "-I");
+		return -1;
 	}
 
+	return 0;
 }
 
 static void usage(const char *progname)
@@ -871,6 +812,7 @@ static int init_source(struct tool_ctx_s *ctx, int nr)
 	return 0;
 }
 
+/* Returns 0 on success, else -1 if the input can't be opened. */
 static int start_source(struct tool_ctx_s *ctx, int nr)
 {
 	if (nr > MAX_STREAM_SOURCES)
@@ -887,11 +829,11 @@ static int start_source(struct tool_ctx_s *ctx, int nr)
 
 	if (src->mode == MODE_SOURCE_AVIO) {
 		printf("Mode: AVIO\n");
-		process_avio_input(src);
+		return process_avio_input(src);
 	} else
 	if (src->mode == MODE_SOURCE_PCAP) {
 		printf("Mode: PCAP\n");
-		process_pcap_input(src);
+		return process_pcap_input(src);
 	}
 
 	return 0;
@@ -1082,10 +1024,14 @@ int sei_latency_inspector(int argc, char *argv[])
 
 	signal(SIGINT, signal_handler);
 
-	start_source(ctx, 1);
+	int failed = start_source(ctx, 1) < 0;
 
-	if (ctx->compareMode) {
-		start_source(ctx, 2);
+	if (ctx->compareMode && !failed) {
+		failed = start_source(ctx, 2) < 0;
+	}
+
+	if (failed) {
+		g_running = 0;
 	}
 
 	while (g_running) {
@@ -1110,5 +1056,5 @@ int sei_latency_inspector(int argc, char *argv[])
 
 	free(ctx->instanceName);
 
-	return 0;
+	return failed ? 1 : 0;
 }

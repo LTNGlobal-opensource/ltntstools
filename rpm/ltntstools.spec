@@ -97,6 +97,9 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_tr101290_analyzer: Exit with an error when the input can't be opened, instead of hanging.
   tstools_tr101290_analyzer: Fix out of bounds reads on truncated or malformed packets in capture mode.
   tstools_tr101290_analyzer: Support capture from ethernet interfaces on MacOS.
+  tstools_sei_latency_inspector: Exit with an error when an input can't be opened, instead of hanging.
+  tstools_sei_latency_inspector: Fix out of bounds reads on truncated or malformed packets in capture mode, and a possible crash at exit.
+  tstools_sei_latency_inspector: Support capture from ethernet interfaces on MacOS.
 
 * Tue Dec 22 2026 Steven Toth <steven.toth@ltnglobal.com>
 - v1.52.0
