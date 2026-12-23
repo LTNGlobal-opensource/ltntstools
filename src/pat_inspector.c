@@ -111,18 +111,11 @@ int pat_inspector(int argc, char *argv[])
 		exit(1);
 	}
 
+	int ret = 1;
 
-	struct ltntstools_source_avio_callbacks_s cbs = { 0 };
-	cbs.raw = (ltntstools_source_avio_raw_callback)_avio_raw_callback;
-	cbs.status = (ltntstools_source_avio_raw_callback_status)_avio_raw_callback_status;
-
-	void *srcctx = NULL;
-	int ret = ltntstools_source_avio_alloc(&srcctx, NULL, &cbs, iname);
-	if (ret < 0) {
-		fprintf(stderr, "-i syntax error\n");
-		return 1;
-	}
-
+	/* The decoder must exist before we open the input, because its thread
+	 * starts pushing packets into it straight away.
+	 */
 	if (gVerbose) {
 		gp_dvbpsi = dvbpsi_new(&tstools_message, DVBPSI_MSG_DEBUG);
 	} else {
@@ -137,18 +130,31 @@ int pat_inspector(int argc, char *argv[])
 		goto out;
 	}
 
+	struct ltntstools_source_avio_callbacks_s cbs = { 0 };
+	cbs.raw = (ltntstools_source_avio_raw_callback)_avio_raw_callback;
+	cbs.status = (ltntstools_source_avio_raw_callback_status)_avio_raw_callback_status;
+
+	void *srcctx = NULL;
+	/* A url that can't be opened returns 1, not a negative value. */
+	if (ltntstools_source_avio_alloc(&srcctx, NULL, &cbs, iname) != 0) {
+		fprintf(stderr, "-i syntax error\n");
+		goto out;
+	}
+
 	signal(SIGINT, signal_handler);
 
 	while (gRunning) {
 		usleep(50 * 1000);
 	}
 	ltntstools_source_avio_free(srcctx);
+	ret = 0;
 
 out:
 	if (gp_dvbpsi) {
-		dvbpsi_pat_detach(gp_dvbpsi);
+		if (gp_dvbpsi->p_decoder)
+			dvbpsi_pat_detach(gp_dvbpsi);
 		dvbpsi_delete(gp_dvbpsi);
 	}
 
-	return 0;
+	return ret;
 }

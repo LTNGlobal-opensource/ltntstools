@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <libltntstools/ltntstools.h>
@@ -49,6 +50,9 @@ static int openFailResult;   /* source-avio returns 1 when a url can't be opened
 static int *toolRunning;     /* The tool's own running flag, cleared to stop a capture */
 static int openHandles[4];
 
+/* Optional: feeds packets to the tool while its url is being opened. */
+static void (*openFeed)(struct ltntstools_source_avio_callbacks_s *callbacks, void *userContext);
+
 int ltntstools_source_avio_alloc(void **hdl, void *userContext,
 	struct ltntstools_source_avio_callbacks_s *callbacks, const char *url)
 {
@@ -56,8 +60,12 @@ int ltntstools_source_avio_alloc(void **hdl, void *userContext,
 		return openFailResult;
 
 	*hdl = &openHandles[openCount];
-	callbacks->status(userContext, AVIO_STATUS_MEDIA_START);
-	callbacks->status(userContext, AVIO_STATUS_MEDIA_END);
+	if (callbacks->status)
+		callbacks->status(userContext, AVIO_STATUS_MEDIA_START);
+	if (openFeed)
+		openFeed(callbacks, userContext);
+	if (callbacks->status)
+		callbacks->status(userContext, AVIO_STATUS_MEDIA_END);
 	return 0;
 }
 
@@ -112,6 +120,26 @@ static UNUSED int run_tool(int (*tool)(int, char **), int *running, int failOn, 
 	int ret = tool(argc, argv);
 	alarm(0);
 	return ret;
+}
+
+/* The same, in its own process: for tools that call exit(), or that keep state in globals.
+ * Returns the exit status, or 128 + the signal that killed it. 142 is a hang.
+ */
+static UNUSED int run_tool_forked(int (*tool)(int, char **), int *running, int failOn, int failResult, char **args)
+{
+	fflush(NULL);
+	pid_t pid = fork();
+	if (pid == 0) {
+		failures = 0; /* Only count this run's */
+		int ret = run_tool(tool, running, failOn, failResult, args);
+		fflush(NULL);
+		_exit(failures ? 99 : ret);
+	}
+
+	int status = 0;
+	if (pid < 0 || waitpid(pid, &status, 0) != pid)
+		return -1;
+	return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
 }
 
 /* ---- Captured packets ---- */

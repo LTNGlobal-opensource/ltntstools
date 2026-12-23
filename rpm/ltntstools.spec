@@ -103,6 +103,7 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_ntt_inspector: Fix the build with -DENABLE_NTT=ON.
   tstools_ntt_inspector: Fix out of bounds reads on truncated or malformed packets in capture mode, and exit with an error when the input can't be opened.
   tstools_ntt_inspector: Auto-detect the SMPTE2038 pid in services that have no video, and support capture from ethernet interfaces on MacOS.
+  tstools_pat_inspector: Exit with an error when the input can't be opened, instead of hanging. Fix a possible crash at startup.
 
 * Tue Dec 22 2026 Steven Toth <steven.toth@ltnglobal.com>
 - v1.52.0
