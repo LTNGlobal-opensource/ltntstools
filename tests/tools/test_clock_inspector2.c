@@ -4,12 +4,17 @@
  * libltntstools that measure time, are compiled into this test with a simulated clock and input
  * (see CMakeLists.txt), so every column has to match, including walltime, drift and trends.
  *
+ * There's one intended difference in the output. tstools_clock_inspector doesn't allow for the PTS
+ * and PCR wrapping at different times, in the "minus SCR" columns and the BEHIND the PCR error. Its
+ * output is corrected here, see correct_wraps(), and then has to match exactly.
+ *
  * Only tstools_clock_inspector2 has the conformance checks. Their lines, !SPEC and +SPEC, are moved
  * to spec.txt before comparing, and are checked separately.
  */
 #include "tool_test.h"
 
 #include <dirent.h>
+#include <math.h>
 #include <sys/stat.h>
 
 #include "clock_inspector_public.h"
@@ -77,6 +82,18 @@ int fake_avio_close(AVIOContext *s) { return 0; }
 /* ---- Replacements for clock_inspector_ws.c and clock_inspector_misc.c ---- */
 
 static FILE *wsLog;
+static int correctWraps; /* Boolean, running tstools_clock_inspector */
+
+/* The PTS or DTS minus the PCR, in 27MHz ticks, allowing for only one of them having wrapped. */
+static int64_t correct_wrap(int64_t ticks)
+{
+	const int64_t wrap = (1LL << 33) * 300;
+	if (ticks > wrap / 2)
+		return ticks - wrap;
+	if (ticks < -(wrap / 2))
+		return ticks + wrap;
+	return ticks;
+}
 
 int ws_initialize(struct tool_context_s *ctx) { return 0; }
 void ws_interrupt(struct tool_context_s *ctx) { }
@@ -85,6 +102,8 @@ void *ws_thread_func(void *tool_context) { return NULL; }
 
 static void log_clock(const char *type, uint16_t pid, int64_t ticks, int64_t driftMs, double intervalMs, int have, double scrDriftMs, struct timeval ts)
 {
+	if (correctWraps && have)
+		scrDriftMs = (double)correct_wrap(llround(scrDriftMs * 27000.0)) / 27000.0;
 	fprintf(wsLog, "%s %04x %" PRIi64 " %" PRIi64 " %f %d %f %d.%06d\n", type, pid, ticks, driftMs, intervalMs,
 		have, scrDriftMs, (int)ts.tv_sec, (int)ts.tv_usec);
 }
@@ -319,6 +338,7 @@ static void run_in(const char *dir, tool_main tool, char **args)
 	pid_t pid = fork();
 	if (pid == 0) {
 		clockUs = reads[0].us - 1000000;
+		correctWraps = tool == clock_inspector;
 		mkdir(dir, 0755);
 		if (chdir(dir) != 0 || !freopen("stdout.txt", "w", stdout) || !(wsLog = fopen("websocket.txt", "w")))
 			_exit(98);
@@ -356,6 +376,74 @@ static int contains(const char *file, const char *text)
 	return found;
 }
 
+static int has_arg(char **args, const char *arg)
+{
+	for (int i = 0; args[i]; i++) {
+		if (strcmp(args[i], arg) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+/* Rewrites tstools_clock_inspector's output as it would be if it allowed for the clocks wrapping.
+ * Each PTS line has its error lines before it, and the BEHIND error is first. With -R, the PTS lines
+ * are only printed at the end, so there's nothing to correct that error with, and it's removed.
+ */
+static void correct_wraps(const char *file, char **args)
+{
+	unsigned int pcrPID = 0x31;
+	for (int i = 0; args[i]; i++) {
+		if (strcmp(args[i], "-S") == 0)
+			pcrPID = strtoul(args[i + 1], NULL, 16);
+	}
+	const int reordered = has_arg(args, "-R");
+	const int warnings = !reordered && !has_arg(args, "-Z");
+
+	char line[1024], errors[4096] = "";
+	int havePCR = 0;
+	FILE *in = fopen(file, "r"), *out = fopen("corrected.tmp", "w");
+	if (!in || !out) {
+		fprintf(stderr, "FAIL: can't correct %s\n", file);
+		exit(1);
+	}
+	while (fgets(line, sizeof(line), in)) {
+		unsigned int pid;
+		int before = 0, after = 0;
+		int64_t minus;
+
+		if (sscanf(line, "SCR #%*d -- %*x %*d %x", &pid) == 1 && pid == pcrPID)
+			havePCR = 1;
+
+		if (strncmp(line, "!PTS #", 6) == 0 && strstr(line, " Error. ")) {
+			if (strstr(line, "BEHIND the PCR"))
+				continue;
+			if (reordered)
+				fputs(line, out);
+			else
+				strncat(errors, line, sizeof(errors) - strlen(errors) - 1);
+			continue;
+		}
+
+		if (sscanf(line, "%*[PD]TS #%*s -- %*s %*s %*s %*s %*s %*s %*s%n %" SCNd64 " %*f%n", &before, &minus, &after) == 1 && after) {
+			if (havePCR)
+				minus = correct_wrap(minus);
+			if (line[0] == 'P') {
+				if (minus < 0 && warnings)
+					fprintf(out, "!PTS #%.9s Error. BEHIND\n", line + 5);
+				fputs(errors, out);
+				errors[0] = 0;
+			}
+			fprintf(out, "%.*s %10" PRIi64 " %9.2f%s", before, line, minus, (double)minus / 27000.0, line + after);
+			continue;
+		}
+		fputs(line, out);
+	}
+	fputs(errors, out);
+	fclose(in);
+	fclose(out);
+	CHECK(rename("corrected.tmp", file) == 0);
+}
+
 /* expect: a string that must be in the output, so that empty output can't pass. */
 static void compare(const char *stream, char **args, const char *expect)
 {
@@ -365,13 +453,18 @@ static void compare(const char *stream, char **args, const char *expect)
 
 	CHECK(system("grep '^[!+]SPEC' new/stdout.txt > spec.txt; grep -v '^[!+]SPEC' new/stdout.txt > stdout.tmp;"
 		"mv stdout.tmp new/stdout.txt") == 0);
-	for (int i = 0; args[i]; i++) {
-		if (strcmp(args[i], "-Z") == 0)
-			CHECK(!contains("spec.txt", "SPEC"));
-	}
+	if (has_arg(args, "-Z"))
+		CHECK(!contains("spec.txt", "SPEC"));
+
+	int found = contains("new/stdout.txt", expect);
+
+	correct_wraps("old/stdout.txt", args);
+	/* The corrected errors don't have the time that's at the end of the line. */
+	CHECK(system(has_arg(args, "-R") ?
+		"grep -v 'BEHIND the PCR' new/stdout.txt > stdout.tmp; mv stdout.tmp new/stdout.txt" :
+		"sed 's/ The PTS is arriving BEHIND the PCR.*/ BEHIND/' new/stdout.txt > stdout.tmp; mv stdout.tmp new/stdout.txt") == 0);
 
 	int same = system("diff -r old new | head -20 >&2; diff -r old new >/dev/null") == 0;
-	int found = contains("new/stdout.txt", expect);
 	if (!same || !found) {
 		fprintf(stderr, "FAIL: %s stream:", stream);
 		for (int i = 0; args[i]; i++)
@@ -478,6 +571,7 @@ int main(int argc, char *argv[])
 		if (!(streams[i].flags & ERRORS)) {
 			compare(name, ARGS("-p", "-S", streams[i].pcrPID), "PTS #");
 			check_spec("!SPEC", 0);
+			CHECK(!contains("new/stdout.txt", "BEHIND")); /* Including when the clocks wrap */
 			check_spec("errors: late 0 (lowest margin before decode: ", 1);
 		} else {
 			compare(name, ARGS("-p", "-S", streams[i].pcrPID), "PTS #");

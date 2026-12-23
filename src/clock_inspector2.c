@@ -5,7 +5,10 @@
  * The output is intended to be identical to tstools_clock_inspector, so that they can be compared.
  * Everything here is either reading the input, or printing what the analyzer measured.
  *
- * The exception is the conformance checks, that only this tool has. Every line about them starts with
+ * There's one difference: the PTS and DTS "minus SCR" columns, and the error when a PTS is behind the
+ * PCR, allow for the clocks wrapping at different times.
+ *
+ * The other exception is the conformance checks, that only this tool has. Every line about them starts with
  * !SPEC (a violation) or +SPEC (the totals, at the end). -Z removes them.
  *
  * These parts are shared with tstools_clock_inspector. They only use the tool_context_s fields that
