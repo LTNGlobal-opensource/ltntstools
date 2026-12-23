@@ -24,6 +24,7 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
 %files
 /usr/local/bin/tstools_util
 /usr/local/bin/tstools_clock_inspector
+/usr/local/bin/tstools_clock_inspector2
 /usr/local/bin/tstools_nic_monitor
 /usr/local/bin/tstools_pat_inspector
 /usr/local/bin/tstools_pcap2ts
@@ -116,6 +117,8 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_splicer: Exit with an error when an input can't be opened, instead of continuing without it. Fix crashes with -P before -i, or too many -i or -P.
   tstools_nic_monitor: Support capture from ethernet interfaces on MacOS, not just loopback. Files and SRT urls now work on MacOS too.
   tstools_smpte2038_inspector: Exit with an error when a network interface can't be opened.
+  tstools_clock_inspector2: New tool. The same as tstools_clock_inspector, but using the clock analyzer in libltntstools, to compare them.
+  libltntstools: Add a clock analyzer and a linear trend framework, from tstools_clock_inspector.
   tstools_clock_inspector: Report the DTS gap, not the PTS gap, in DTS errors. No longer report a false gap error for the first PTS and DTS on each pid.
   libltntstools: Fix a heap overflow and an out of bounds read on malformed sections, and lost SCTE35 sections larger than 366 bytes.
   libltntstools: Don't lose the SCTE35 messages that follow one whose last packets were lost.

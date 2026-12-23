@@ -5,6 +5,7 @@ tstools_util
 tstools_si_inspector
 tstools_pcap2ts
 tstools_clock_inspector
+tstools_clock_inspector2
 tstools_pid_drop
 tstools_nic_monitor
 tstools_rtmp_analyzer

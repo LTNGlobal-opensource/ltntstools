@@ -56,6 +56,7 @@ set(SRC
     clock_inspector_pcr.c
     clock_inspector_pes.c
     clock_inspector_ws.c
+    clock_inspector2.c
     pid_drop.c
     nic_monitor.c
     nic_monitor_di.c
@@ -115,6 +116,7 @@ set(LINKBINS
     tstools_si_inspector
     tstools_pcap2ts
     tstools_clock_inspector
+    tstools_clock_inspector2
     tstools_pid_drop
     tstools_nic_monitor
     tstools_rtmp_analyzer

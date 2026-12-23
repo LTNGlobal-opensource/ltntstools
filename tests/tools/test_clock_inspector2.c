@@ -1,0 +1,409 @@
+/* Checks that tstools_clock_inspector2 has exactly the same output as tstools_clock_inspector.
+ *
+ * Both complete tools are run on the same generated streams. The tools, and the parts of
+ * libltntstools that measure time, are compiled into this test with a simulated clock and input
+ * (see CMakeLists.txt), so every column has to match, including walltime, drift and trends.
+ */
+#include "tool_test.h"
+
+#include <dirent.h>
+#include <sys/stat.h>
+
+#include "clock_inspector_public.h"
+
+int clock_inspector(int argc, char *argv[]);
+int clock_inspector2(int argc, char *argv[]);
+
+/* ---- Simulated clock: only reading the input moves it ---- */
+
+static int64_t clockUs;
+
+int fake_gettimeofday(struct timeval *tv, void *tz)
+{
+	int64_t us = __atomic_load_n(&clockUs, __ATOMIC_RELAXED);
+	tv->tv_sec = us / 1000000;
+	tv->tv_usec = us % 1000000;
+	return 0;
+}
+
+time_t fake_time(time_t *t)
+{
+	time_t now = __atomic_load_n(&clockUs, __ATOMIC_RELAXED) / 1000000;
+	if (t)
+		*t = now;
+	return now;
+}
+
+/* ---- The generated stream, in reads of up to 7 packets ---- */
+
+struct read_s
+{
+	int64_t us;
+	int bytes;
+	uint8_t data[7 * 188];
+};
+
+#define MAX_READS 20000
+static struct read_s *reads;
+static int readCount, readNext;
+
+int fake_avio_open2(AVIOContext **s, const char *url, int flags, const AVIOInterruptCB *int_cb, AVDictionary **options)
+{
+	static int handle;
+	*s = (AVIOContext *)&handle;
+	readNext = 0;
+	return 0;
+}
+
+int fake_avio_read(AVIOContext *s, unsigned char *buf, int size)
+{
+	if (readNext >= readCount) {
+		/* With -L, tstools_clock_inspector waits for the user to stop it at the end of a file. */
+		__atomic_store_n(&gRunning, 0, __ATOMIC_RELAXED);
+		return -1;
+	}
+
+	struct read_s *r = &reads[readNext++];
+	__atomic_store_n(&clockUs, r->us, __ATOMIC_RELAXED);
+	memcpy(buf, r->data, r->bytes);
+	return r->bytes;
+}
+
+int fake_avio_close(AVIOContext *s) { return 0; }
+
+/* ---- Replacements for clock_inspector_ws.c and clock_inspector_misc.c ---- */
+
+static FILE *wsLog;
+
+int ws_initialize(struct tool_context_s *ctx) { return 0; }
+void ws_interrupt(struct tool_context_s *ctx) { }
+void ws_free(struct tool_context_s *ctx) { }
+void *ws_thread_func(void *tool_context) { return NULL; }
+
+static void log_clock(const char *type, uint16_t pid, int64_t ticks, int64_t driftMs, double intervalMs, int have, double scrDriftMs, struct timeval ts)
+{
+	fprintf(wsLog, "%s %04x %" PRIi64 " %" PRIi64 " %f %d %f %d.%06d\n", type, pid, ticks, driftMs, intervalMs,
+		have, scrDriftMs, (int)ts.tv_sec, (int)ts.tv_usec);
+}
+void ws_notify_pcr(struct tool_context_s *ctx, uint16_t pid, uint64_t ticks27MHz, int64_t driftMs, double intervalMs, struct timeval ts)
+{
+	/* The one intended difference: when the PCR goes backwards, tstools_clock_inspector sends an
+	 * interval of 2^64 ticks. It should be negative, which means that there isn't one.
+	 */
+	if (intervalMs > 1e14)
+		intervalMs -= 18446744073709551616.0 / 27000.0;
+	if (intervalMs < 0)
+		intervalMs = -1;
+	log_clock("pcr", pid, ticks27MHz, driftMs, intervalMs, 0, 0, ts);
+}
+void ws_notify_pts(struct tool_context_s *ctx, uint16_t pid, int64_t ticks90k, int64_t driftMs, double intervalMs, int have, double scrDriftMs, struct timeval ts)
+{
+	log_clock("pts", pid, ticks90k, driftMs, intervalMs, have, scrDriftMs, ts);
+}
+void ws_notify_dts(struct tool_context_s *ctx, uint16_t pid, int64_t ticks90k, int64_t driftMs, double intervalMs, int have, double scrDriftMs, struct timeval ts)
+{
+	log_clock("dts", pid, ticks90k, driftMs, intervalMs, have, scrDriftMs, ts);
+}
+void ws_notify_pid_seen(struct tool_context_s *ctx, uint16_t pid, const char *clockType)
+{
+	fprintf(wsLog, "seen %04x %s\n", pid, clockType);
+}
+
+void kernel_check_socket_sizes(AVIOContext *i) { }
+int validateClockMath() { return 0; }
+int validateLinearTrend() { return 0; }
+int validateClockLocking() { return 0; }
+int validateLinearTrendDataset() { return 0; }
+int validateLinearTrendSafety() { return 0; }
+
+/* ---- Stream generator ---- */
+
+#define PCR_PID   0x31
+#define VIDEO_PID 0x100
+#define AUDIO_PID 0x101
+#define NONE      INT64_MIN
+#define MS        90LL               /* In 90KHz ticks */
+#define PTS_WRAP  (1LL << 33)
+
+static uint32_t seed;
+static uint8_t cc[8192];
+
+static uint32_t rnd(uint32_t n)
+{
+	seed = seed * 1103515245 + 12345;
+	return ((seed >> 16) ^ (seed << 5)) % n;
+}
+
+static void add_packet(const uint8_t *pkt, int64_t us)
+{
+	struct read_s *r = readCount ? &reads[readCount - 1] : NULL;
+	if (!r || r->us != us || r->bytes == sizeof(r->data)) {
+		if (readCount == MAX_READS) {
+			fprintf(stderr, "FAIL: the stream is too long\n");
+			exit(1);
+		}
+		r = &reads[readCount++];
+		r->us = us;
+		r->bytes = 0;
+	}
+	memcpy(r->data + r->bytes, pkt, 188);
+	r->bytes += 188;
+}
+
+static void put_timestamp(uint8_t *p, int prefix, int64_t v)
+{
+	p[0] = (prefix << 4) | (((v >> 30) & 0x07) << 1) | 1;
+	p[1] = v >> 22;
+	p[2] = (((v >> 15) & 0x7f) << 1) | 1;
+	p[3] = v >> 7;
+	p[4] = ((v & 0x7f) << 1) | 1;
+}
+
+/* Any packet. pusi: start a PES. Each clock can be NONE. pcr is in 90KHz ticks. */
+static void packet(int64_t us, uint16_t pid, int pusi, int64_t pts, int64_t dts, int64_t pcr)
+{
+	uint8_t pkt[188];
+	memset(pkt, 0xff, sizeof(pkt));
+	pkt[0] = 0x47;
+	pkt[1] = (pusi ? 0x40 : 0) | (pid >> 8);
+	pkt[2] = pid;
+	pkt[3] = 0x10 | (cc[pid]++ & 0x0f);
+
+	uint8_t *p = pkt + 4;
+	if (pcr != NONE) {
+		pkt[3] |= 0x20;
+		p[0] = 7;
+		p[1] = 0x10;
+		ltntstools_pcr_packTo(p + 2, 6, (pcr & (PTS_WRAP - 1)) * 300 + rnd(300));
+		p += 8;
+	}
+	if (pusi) {
+		const uint8_t hdr[] = { 0, 0, 1, pid == AUDIO_PID ? 0xc0 : 0xe0, 0, 0, 0x80 };
+		memcpy(p, hdr, sizeof(hdr));
+		p[7] = pts == NONE ? 0 : dts == NONE ? 0x80 : 0xc0;
+		p[8] = pts == NONE ? 0 : dts == NONE ? 5 : 10;
+		if (pts != NONE)
+			put_timestamp(p + 9, dts == NONE ? 2 : 3, pts & (PTS_WRAP - 1));
+		if (dts != NONE)
+			put_timestamp(p + 14, 1, dts & (PTS_WRAP - 1));
+	}
+	add_packet(pkt, us);
+}
+
+enum { CLEAN = 0, SHARED_PCR = 1, ERRORS = 2, GARBAGE = 4 };
+
+/* 25fps video with B frames, and audio, starting from this clock value. */
+static void generate(int64_t start, int frames, int flags)
+{
+	const uint16_t pcrPID = flags & SHARED_PCR ? VIDEO_PID : PCR_PID;
+	int64_t clock = start, us = 1700000000123456LL;
+
+	seed = 1 + flags;
+	memset(cc, 0, sizeof(cc));
+	readCount = 0;
+
+	for (int f = 0; f < frames; f++) {
+		clock += 40 * MS;
+		us += 40000 + 13;                        /* Drifts */
+		int64_t t = us + rnd(9000);              /* Jitters */
+		int64_t dts = clock + 200 * MS;
+		int64_t pts = dts + (f % 3 == 0 ? 120 : f % 3 == 1 ? 0 : 40) * MS;
+
+		if (flags & ERRORS) {
+			switch (rnd(12)) {
+			case 0: clock += rnd(3000) * MS; break;             /* A gap */
+			case 1: clock -= rnd(3000) * MS; break;             /* Backwards */
+			case 2: pts -= rnd(1000) * MS; break;               /* Late */
+			case 3: cc[VIDEO_PID] += rnd(3); break;             /* Lost packets */
+			case 4: pts = dts = NONE; break;
+			case 5: us += rnd(2000000); break;                  /* Stalled */
+			case 6: if (rnd(4) == 0) clock = rnd(1 << 30); break; /* Restarted */
+			}
+		}
+		if (pts == dts)
+			dts = NONE; /* B frames only have a PTS */
+
+		if (!(flags & SHARED_PCR)) {
+			packet(t, PCR_PID, 0, NONE, NONE, clock);
+			packet(t, VIDEO_PID, 1, pts, dts, NONE);
+		} else {
+			packet(t, VIDEO_PID, 1, pts, dts, clock);
+		}
+		for (int i = rnd(12); i > 0; i--)
+			packet(t + rnd(2) * 1500, VIDEO_PID, 0, NONE, NONE, NONE);
+		packet(t + 20000, pcrPID, 0, NONE, NONE, clock + 20 * MS);
+		packet(t + 20000, AUDIO_PID, 1, clock + 150 * MS, NONE, NONE);
+		if (f % 2)
+			packet(t + 21000, AUDIO_PID, 0, NONE, NONE, NONE);
+		packet(t + 22000, 0x1fff, 0, NONE, NONE, NONE);
+
+		for (int g = 0; (flags & GARBAGE) && g < 3; g++) {
+			uint8_t pkt[188];
+			for (int i = 0; i < 188; i++)
+				pkt[i] = rnd(256);
+			if (g) {
+				/* Mostly valid, with a PES header anywhere */
+				const int at = 4 + rnd(182);
+				const uint16_t pid = rnd(3) ? VIDEO_PID + rnd(3) : rnd(8192);
+				pkt[0] = 0x47;
+				pkt[1] = 0x40 | (pid >> 8);
+				pkt[2] = pid;
+				memset(pkt + at, 0, 2);
+				pkt[at + 2] = 1;
+			}
+			add_packet(pkt, t + 23000);
+		}
+	}
+
+	/* The input ends part way through a packet. */
+	reads[readCount - 1].bytes -= 88;
+}
+
+/* ---- Comparison ---- */
+
+typedef int (*tool_main)(int argc, char *argv[]);
+
+/* Runs a tool in its own directory, which gets its output and any files that it writes. */
+static void run_in(const char *dir, tool_main tool, char **args)
+{
+	fflush(NULL);
+	pid_t pid = fork();
+	if (pid == 0) {
+		clockUs = reads[0].us - 1000000;
+		mkdir(dir, 0755);
+		if (chdir(dir) != 0 || !freopen("stdout.txt", "w", stdout) || !(wsLog = fopen("websocket.txt", "w")))
+			_exit(98);
+		int ret = run_tool(tool, NULL, 0, 0, args);
+		fflush(NULL);
+		_exit(ret);
+	}
+	int status = 0;
+	if (pid < 0 || waitpid(pid, &status, 0) != pid || status != 0) {
+		fprintf(stderr, "FAIL: %s status 0x%x\n", dir, status);
+		failures++;
+	}
+}
+
+static int count_files(const char *dir)
+{
+	int n = 0;
+	DIR *d = opendir(dir);
+	while (d && readdir(d))
+		n++;
+	if (d)
+		closedir(d);
+	return n - 2;
+}
+
+static int contains(const char *file, const char *text)
+{
+	char line[1024];
+	int found = 0;
+	FILE *fh = fopen(file, "r");
+	while (fh && !found && fgets(line, sizeof(line), fh))
+		found = strstr(line, text) != NULL;
+	if (fh)
+		fclose(fh);
+	return found;
+}
+
+/* expect: a string that must be in the output, so that empty output can't pass. */
+static void compare(const char *stream, char **args, const char *expect)
+{
+	CHECK(system("rm -rf old new") == 0);
+	run_in("old", clock_inspector, args);
+	run_in("new", clock_inspector2, args);
+
+	int same = system("diff -r old new | head -20 >&2; diff -r old new >/dev/null") == 0;
+	int found = contains("new/stdout.txt", expect);
+	if (!same || !found) {
+		fprintf(stderr, "FAIL: %s stream:", stream);
+		for (int i = 0; args[i]; i++)
+			fprintf(stderr, " %s", args[i]);
+		fprintf(stderr, ": %s '%s'\n", same ? "the output doesn't contain" : "the tools differ, expected", expect);
+		failures++;
+	}
+}
+
+#define ARGS(...) (char *[]){ "-i", "test.ts", "-B", "1000000000", "-T", "20260102030405", __VA_ARGS__, NULL }
+
+static void compare_all(const char *stream, char *pcrPID)
+{
+	compare(stream, ARGS("-Z"), "pid: 0x0100");
+	compare(stream, ARGS("-d"), "TS  #");
+	compare(stream, ARGS("-s"), "SCR #");
+	compare(stream, ARGS("-s", "-S", pcrPID, "-v"), "+STC");
+	compare(stream, ARGS("-p"), "PTS #");
+	compare(stream, ARGS("-p", "-S", pcrPID, "-W", "8080"), "+TS PCR computed bitrate");
+	compare(stream, ARGS("-p", "-S", pcrPID, "-Y", "-Z", "-D", "100"), "SCR ticks to arrive");
+	compare(stream, ARGS("-p", "-p", "-S", pcrPID, "-D", "0"), "PTS_DTS_flags");
+	compare(stream, ARGS("-p", "-S", pcrPID, "-R"), "PTS #");
+	compare(stream, ARGS("-p", "-S", pcrPID, "-L", "-A", "100"), "- Trend 'PTS 0x0100");
+	compare(stream, ARGS("-p", "-S", pcrPID, "-L", "-L", "-L", "-A", "100"), "linear trend: DTS 0x0100");
+	CHECK(count_files("new") >= 2 + 3); /* The output, and a CSV file for each trend */
+	compare(stream, ARGS("-p", "-t", "3"), "PTS #");
+}
+
+static const struct
+{
+	const char *name;
+	int64_t start;
+	int frames;
+	int flags;
+	char *pcrPID;
+} streams[] = {
+	{ "clean",          1000 * 90000LL,          200, CLEAN,                         "0x31" },
+	{ "clean-shared",   1000 * 90000LL,          200, SHARED_PCR,                    "0x100" },
+	/* Every clock wraps, each at a different time. */
+	{ "wrap",           PTS_WRAP - 3 * 90000LL,  200, CLEAN,                         "0x31" },
+	{ "wrap-shared",    PTS_WRAP - 3 * 90000LL,  200, SHARED_PCR,                    "0x100" },
+	{ "errors",         1000 * 90000LL,          600, ERRORS,                        "0x31" },
+	{ "errors-shared",  1000 * 90000LL,          600, ERRORS | SHARED_PCR,           "0x100" },
+	{ "garbage",        PTS_WRAP - 20 * 90000LL, 600, ERRORS | GARBAGE,              "0x31" },
+	{ "garbage-shared", PTS_WRAP - 20 * 90000LL, 600, ERRORS | GARBAGE | SHARED_PCR, "0x100" },
+};
+
+/* Usage: test_clock_inspector2 [stream name]. The default is all of them. */
+int main(int argc, char *argv[])
+{
+	char dir[] = "/tmp/test_clock_inspector2-XXXXXX";
+	reads = calloc(MAX_READS, sizeof(*reads));
+	if (!reads || !mkdtemp(dir) || chdir(dir) != 0) {
+		fprintf(stderr, "FAIL: can't set up the test\n");
+		return 1;
+	}
+	setenv("TZ", "UTC0", 1);
+
+	int ran = 0;
+	for (size_t i = 0; i < sizeof(streams) / sizeof(streams[0]); i++) {
+		const char *name = streams[i].name;
+		if (argc > 1 && strcmp(argv[1], name) != 0)
+			continue;
+		ran++;
+
+		generate(streams[i].start, streams[i].frames, streams[i].flags);
+		compare_all(name, streams[i].pcrPID);
+
+		if (streams[i].flags & ERRORS) {
+			compare(name, ARGS("-p", "-S", streams[i].pcrPID), "BEHIND the PCR");
+			compare(name, ARGS("-p", "-S", streams[i].pcrPID), "current 90KHz clock");
+			compare(name, ARGS("-p", "-S", streams[i].pcrPID), "!CC Error");
+			if (streams[i].flags & SHARED_PCR)
+				compare(name, ARGS("-p", "-S", streams[i].pcrPID), "measured in SCR ticks");
+		}
+	}
+	CHECK(ran > 0);
+
+	if (failures) {
+		fprintf(stderr, "The last comparison is in %s\n", dir);
+	} else {
+		CHECK(chdir("/") == 0);
+		char cmd[128];
+		snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
+		CHECK(system(cmd) == 0);
+	}
+	free(reads);
+
+	printf("%d failures\n", failures);
+	return failures ? 1 : 0;
+}

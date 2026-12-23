@@ -4,9 +4,9 @@
 find_package(Threads REQUIRED)
 find_path(PCAP_INCLUDE_DIR pcap.h)
 
-# ltntstools_tool_test(<name> [LIBS <deps library>...] [SOURCES <file>...])
+# ltntstools_tool_test(<name> [NO_TEST] [LIBS <deps library>...] [SOURCES <file>...])
 function(ltntstools_tool_test name)
-  cmake_parse_arguments(ARG "" "" "LIBS;SOURCES" ${ARGN})
+  cmake_parse_arguments(ARG "NO_TEST" "" "LIBS;SOURCES" ${ARGN})
 
   add_executable(${name} ${name}.c ${ARG_SOURCES})
   target_compile_definitions(${name} PRIVATE _GNU_SOURCE)
@@ -25,8 +25,10 @@ function(ltntstools_tool_test name)
   endforeach()
   target_link_libraries(${name} PRIVATE Threads::Threads m)
 
-  add_test(NAME ${name} COMMAND ${name})
-  set_tests_properties(${name} PROPERTIES TIMEOUT 60)
+  if(NOT ARG_NO_TEST) # Otherwise, the caller adds them
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES TIMEOUT 60)
+  endif()
 endfunction()
 
 ltntstools_tool_test(test_pcap_udp)
@@ -52,3 +54,24 @@ ltntstools_tool_test(test_splicer_input LIBS avformat avcodec avutil SOURCES
 ltntstools_tool_test(test_nic_monitor_capture LIBS avformat avcodec avutil)
 ltntstools_tool_test(test_clock_inspector_pes LIBS avformat avcodec avutil SOURCES
   ${PROJECT_SOURCE_DIR}/src/kl-lineartrend.c)
+
+# Runs both clock inspectors on the same streams. Everything that reads the time or the input is
+# compiled with a simulated version of it, including those parts of libltntstools.
+set(_lib ${PROJECT_SOURCE_DIR}/deps/libltntstools/src)
+ltntstools_tool_test(test_clock_inspector2 NO_TEST LIBS avformat avcodec avutil SOURCES
+  ${PROJECT_SOURCE_DIR}/src/clock_inspector.c
+  ${PROJECT_SOURCE_DIR}/src/clock_inspector_pcr.c
+  ${PROJECT_SOURCE_DIR}/src/clock_inspector_pes.c
+  ${PROJECT_SOURCE_DIR}/src/clock_inspector_ts.c
+  ${PROJECT_SOURCE_DIR}/src/clock_inspector2.c
+  ${PROJECT_SOURCE_DIR}/src/kl-lineartrend.c
+  ${_lib}/clock-analyzer.c ${_lib}/clocks.c ${_lib}/lineartrend.c ${_lib}/stats.c
+  ${_lib}/history-metric.c)
+target_compile_definitions(test_clock_inspector2 PRIVATE
+  gettimeofday=fake_gettimeofday time=fake_time
+  avio_open2=fake_avio_open2 avio_read=fake_avio_read avio_close=fake_avio_close)
+# One test for each stream, so that they can run in parallel (ctest -j).
+foreach(_stream clean clean-shared wrap wrap-shared errors errors-shared garbage garbage-shared)
+  add_test(NAME test_clock_inspector2_${_stream} COMMAND test_clock_inspector2 ${_stream})
+  set_tests_properties(test_clock_inspector2_${_stream} PROPERTIES TIMEOUT 60)
+endforeach()
