@@ -78,6 +78,8 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
 - v1.53.0 - DEVELOPMENT
   tstools_nic_monitor: fix invalid JSON served at /openapi.json
   tstools_nic_monitor: MCP find_streams_with_errors no longer returns healthy streams
+  tstools_rtmp_analyzer: Now builds and runs on MacOS, and no longer uses deprecated FFmpeg calls. Removed -refcount.
+  tstools_rtmp_analyzer: Fix the audio to video offset when audio is ahead, and out of bounds reads on audio-only or video-only streams.
 
 * Tue Dec 22 2026 Steven Toth <steven.toth@ltnglobal.com>
 - v1.52.0

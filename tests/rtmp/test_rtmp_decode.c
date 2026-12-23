@@ -1,4 +1,4 @@
-/* Encodes video and audio in memory, then checks that rtmp_analyzer's
+/* Tests for rtmp_analyzer. Encodes video and audio in memory, then checks that rtmp_analyzer's
  * decode_frames() gives back every frame, including those the decoder holds
  * until it is flushed.
  */
@@ -168,6 +168,52 @@ static void test_packet_routing(void)
 	avcodec_free_context(&audio_dec_ctx);
 }
 
+static void test_stream_lookup(void)
+{
+	CHECK(stream_lookup(-1) == NULL);
+	CHECK(stream_lookup(0) == &g_streams[0]);
+	CHECK(stream_lookup(MAX_STREAMS - 1) == &g_streams[MAX_STREAMS - 1]);
+	CHECK(stream_lookup(MAX_STREAMS) == NULL);
+}
+
+static void test_av_offset(void)
+{
+	int64_t pts = 0, dts = 0;
+
+	memset(g_streams, 0, sizeof(g_streams));
+	struct stream_s *v = &g_streams[0], *a = &g_streams[1];
+	v->pktCount = a->pktCount = 1;
+	video_stream_idx = 0;
+	audio_stream_idx = 1;
+
+	v->lastPTS = 1080; v->lastDTS = 1040;
+	a->lastPTS = 1000; a->lastDTS = 1000;
+	CHECK(find_audio_to_video_drift_ms(&pts, &dts) == 0 && pts == 80 && dts == 40);
+
+	/* Audio ahead: small and negative. This used to be about 8.6 billion. */
+	v->lastPTS = v->lastDTS = 1000;
+	a->lastPTS = a->lastDTS = 1040;
+	CHECK(find_audio_to_video_drift_ms(&pts, &dts) == 0 && pts == -40 && dts == -40);
+
+	/* Only one of the streams has wrapped its 32bit timestamp. */
+	v->lastPTS = v->lastDTS = 10;
+	a->lastPTS = a->lastDTS = (INT64_C(1) << 32) - 10;
+	CHECK(find_audio_to_video_drift_ms(&pts, &dts) == 0 && pts == 20 && dts == 20);
+	v->lastPTS = v->lastDTS = (INT64_C(1) << 32) - 10;
+	a->lastPTS = a->lastDTS = 10;
+	CHECK(find_audio_to_video_drift_ms(&pts, &dts) == 0 && pts == -20 && dts == -20);
+
+	/* No packets from one stream yet, then audio-only and video-only. */
+	a->pktCount = 0;
+	CHECK(find_audio_to_video_drift_ms(&pts, &dts) == -1);
+	a->pktCount = 1;
+	video_stream_idx = -1;
+	CHECK(find_audio_to_video_drift_ms(&pts, &dts) == -1);
+	video_stream_idx = 0;
+	audio_stream_idx = -1;
+	CHECK(find_audio_to_video_drift_ms(&pts, &dts) == -1);
+}
+
 int main(void)
 {
 	frame = av_frame_alloc();
@@ -177,6 +223,8 @@ int main(void)
 	test_audio();
 	test_bad_packet();
 	test_packet_routing();
+	test_stream_lookup();
+	test_av_offset();
 
 	av_frame_free(&frame);
 	printf("%d failures\n", failures);

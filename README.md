@@ -15,7 +15,7 @@
     * pes_inspector: Extract / parse PES headers from streams.
     * pid_drop: Remove or keep selected PIDs in a transport stream file.
     * pmt_inspector: Display one or every PMT in a transport stream. Useful for debugging version changes.
-    * rtmp_analyzer: Decode a stream and report PTS/DTS intervals and audio/video clock drift (Linux only).
+    * rtmp_analyzer: Decode a stream and report PTS/DTS intervals and audio/video clock drift.
     * sei_latency_inspector: Measure overall latency from LTN SEI timing data in live streams.
 	* sei_unregistered: Find unregistered SEI messages in a transport stream.
     * si_inspector: Extract detailed service information from SPTS / MPTS streams.

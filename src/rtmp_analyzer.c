@@ -88,44 +88,46 @@ static void streams_init()
 	}
 }
 
-int64_t find_audio_to_video_drift_ms(int64_t *driftPTS, int64_t *driftDTS)
+/* Returns the stream's state, or NULL when there is no such stream (-1), or its
+ * index is too high for us to track.
+ */
+static struct stream_s *stream_lookup(int stream_index)
 {
-	struct stream_s *vstrm = &g_streams[video_stream_idx];
-	struct stream_s *astrm = &g_streams[audio_stream_idx];
+	if (stream_index < 0 || stream_index >= MAX_STREAMS)
+		return NULL;
 
-#if 0
-	/* Get the PTS for each stream and calculate the tick offset from each other */
-	int64_t v_ptsDrift = ltntstools_clock_get_drift_ms(&vstrm->streamTimePTS);
-	int64_t a_ptsDrift = ltntstools_clock_get_drift_ms(&astrm->streamTimePTS);
+	return &g_streams[stream_index];
+}
 
-	int64_t va_pts_drift = 0;
-	if (v_ptsDrift < 0 && a_ptsDrift < 0)
-		va_pts_drift = v_ptsDrift - a_ptsDrift;
-	else
-	if (v_ptsDrift >= 0 && a_ptsDrift >= 0)
-		va_pts_drift = v_ptsDrift - a_ptsDrift;
-	else
-		va_pts_drift = v_ptsDrift + a_ptsDrift;
-	
-	/* Get the DTS for each stream and calculate the tick offset from each other */
-	int64_t v_dtsDrift = ltntstools_clock_get_drift_ms(&vstrm->streamTimeDTS);
-	int64_t a_dtsDrift = ltntstools_clock_get_drift_ms(&astrm->streamTimeDTS);
+/* Signed difference (to - from) between two 32bit RTMP timestamps, in ms.
+ * A difference of more than half the range means that one of them has wrapped.
+ */
+static int64_t timestamp_diff_ms(int64_t from, int64_t to)
+{
+	int64_t diff = to - from;
 
-	int64_t va_dts_drift = 0;
-	if (v_dtsDrift < 0 && a_dtsDrift < 0)
-		va_dts_drift = v_dtsDrift - a_dtsDrift;
+	if (diff > INT32_MAX)
+		diff -= INT64_C(1) << 32;
 	else
-	if (v_ptsDrift >= 0 && a_ptsDrift >= 0)
-		va_dts_drift = v_dtsDrift - a_dtsDrift;
-	else
-		va_dts_drift = v_dtsDrift + a_dtsDrift;
+	if (diff < INT32_MIN)
+		diff += INT64_C(1) << 32;
 
-	*driftPTS = va_pts_drift;
-	*driftDTS = va_dts_drift;
-#else
-	*driftPTS = ltntstools_pts_diff(astrm->lastPTS, vstrm->lastPTS);
-	*driftDTS = ltntstools_pts_diff(astrm->lastDTS, vstrm->lastDTS);
-#endif
+	return diff;
+}
+
+/* How far video is ahead of audio, negative when audio is ahead.
+ * Returns 0 on success, else -1 when we don't have packets from both streams.
+ */
+static int find_audio_to_video_drift_ms(int64_t *driftPTS, int64_t *driftDTS)
+{
+	struct stream_s *vstrm = stream_lookup(video_stream_idx);
+	struct stream_s *astrm = stream_lookup(audio_stream_idx);
+
+	if (!vstrm || !astrm || !vstrm->pktCount || !astrm->pktCount)
+		return -1;
+
+	*driftPTS = timestamp_diff_ms(astrm->lastPTS, vstrm->lastPTS);
+	*driftDTS = timestamp_diff_ms(astrm->lastDTS, vstrm->lastDTS);
 	return 0;
 }
 
@@ -183,7 +185,7 @@ static int analyze_packet(struct stream_s *strm, int cached, AVPacket *pkt)
 	if (pager-- == 0) {
 		pager = 32;
 		printf("+Strm - Packet -- @ %s"                    " ---------------------------->   Side <------------------------------------> <------------------   Wall/pts   Wall/dts <------------ <-------->\n", ts);
-		printf("+  Id     Size           pts/interval           dts/interval      Duration  Items -- Data                                     Mb/ps  Content  drift(ms)  drift(ms)     aPTS-vPTS  aDTS-vDTS\n");
+		printf("+  Id     Size           pts/interval           dts/interval      Duration  Items -- Data                                     Mb/ps  Content  drift(ms)  drift(ms)     vPTS-aPTS  vDTS-aDTS\n");
 		printf("+---------------------------------------------------------------------(ms) <----> <------------------------------------> <--------------(ms)     < 0 = behind wall <--------(ms) <-----(ms)\n");
 	}
 	//printf("pkt.pts %" PRIi64 "\n", pkt->pts);
@@ -216,10 +218,12 @@ static int analyze_packet(struct stream_s *strm, int cached, AVPacket *pkt)
 			dtsDrift);
 
 		int64_t av_ptsDrift = 0, av_dtsDrift = 0;
-		find_audio_to_video_drift_ms(&av_ptsDrift, &av_dtsDrift);
-
-		printf("     % 9" PRIi64 "  % 9" PRIi64,
-			av_ptsDrift, av_dtsDrift);
+		if (find_audio_to_video_drift_ms(&av_ptsDrift, &av_dtsDrift) == 0) {
+			printf("     % 9" PRIi64 "  % 9" PRIi64,
+				av_ptsDrift, av_dtsDrift);
+		} else {
+			printf("     %9s  %9s", "-", "-");
+		}
 	}
 
 	printf("\n");
@@ -468,6 +472,13 @@ printf("%" PRIi64 " clkval\n", c.currentTime);
         goto end;
     }
 
+    if ((video_stream && !stream_lookup(video_stream_idx)) ||
+        (audio_stream && !stream_lookup(audio_stream_idx))) {
+        fprintf(stderr, "Only the first %d streams of the input are supported, aborting\n", MAX_STREAMS);
+        ret = -1;
+        goto end;
+    }
+
     frame = av_frame_alloc();
     if (!frame) {
         fprintf(stderr, "Could not allocate frame\n");
@@ -490,7 +501,11 @@ printf("%" PRIi64 " clkval\n", c.currentTime);
 
     /* read frames from the file */
     while (av_read_frame(fmt_ctx, pkt) >= 0) {
-        struct stream_s *strm = &g_streams[pkt->stream_index];
+        struct stream_s *strm = stream_lookup(pkt->stream_index);
+        if (!strm) {
+            av_packet_unref(pkt);
+            continue;
+        }
 
         /* Allow 200 packets for each stream before we establish wall time, this removes
          * the buffering that ffmpeg does and gives is something closer to actual walltime,
@@ -562,4 +577,3 @@ end:
 
     return ret < 0;
 }
-
