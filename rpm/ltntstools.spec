@@ -121,6 +121,7 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_clock_inspector2: New tool. The same as tstools_clock_inspector, but using the clock analyzer in libltntstools, to compare them.
   tstools_clock_inspector2: Check the PCR interval and jumps, decode order, PTS before DTS, PTS interval, and video that arrives after its decode time. Lines start with SPEC, disable with -Z.
   tstools_clock_inspector2: Don't report that the PTS is behind the PCR, or the wrong difference, when only one of the clocks has wrapped.
+  libltntstools: Fix out of bounds reads in the TR 101 290 analyzer, which could crash tstools_tr101290_analyzer and tstools_nic_monitor.
   libltntstools: Add a clock analyzer and a linear trend framework, from tstools_clock_inspector.
   tstools_clock_inspector: Report the DTS gap, not the PTS gap, in DTS errors. No longer report a false gap error for the first PTS and DTS on each pid.
   libltntstools: Fix a heap overflow and an out of bounds read on malformed sections, and lost SCTE35 sections larger than 366 bytes.
