@@ -171,6 +171,17 @@ void processPacketStats(struct tool_context_s *ctx, uint8_t *pkt, uint64_t filep
 void pidReport(struct tool_context_s *ctx);
 
 void kernel_check_socket_sizes(AVIOContext *i);
+
+/* clock_inspector_input.c */
+typedef void (*clock_inspector_packet_callback)(void *userContext, uint8_t *pkt, uint64_t filepos, struct timeval ts);
+
+/* Calls the callback for each transport packet. Returns when the input ends, stopSeconds have passed
+ * (0 is unlimited), or running is cleared. progressBytes: the size of the input, to print the
+ * progress, or 0. Returns 0 on success, or -1 if the input doesn't contain any transport packets.
+ */
+int clock_inspector_read_input(AVIOContext *puc, int *running, int stopSeconds, uint64_t progressBytes,
+	clock_inspector_packet_callback callback, void *userContext);
+
 int validateClockMath();
 int validateLinearTrend();
 int validateClockLocking();

@@ -77,6 +77,7 @@ SRC += pcap2ts.c
 SRC += clock_inspector.c
 SRC += clock_inspector_ts.c
 SRC += clock_inspector_misc.c
+SRC += clock_inspector_input.c
 SRC += clock_inspector_pcr.c
 SRC += clock_inspector_pes.c
 SRC += clock_inspector_ws.c

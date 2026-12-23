@@ -53,6 +53,7 @@ set(SRC
     clock_inspector.c
     clock_inspector_ts.c
     clock_inspector_misc.c
+    clock_inspector_input.c
     clock_inspector_pcr.c
     clock_inspector_pes.c
     clock_inspector_ws.c

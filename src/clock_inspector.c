@@ -27,9 +27,36 @@ static void *notification_callback(struct tool_context_s *ctx, enum ltntstools_n
 	return NULL;	
 }
 
+static void process_packet(void *userContext, uint8_t *pkt, uint64_t filepos, struct timeval ts)
+{
+	struct tool_context_s *ctx = userContext;
+
+	/* Push one packet into the stats layer - so we can compute walltime and jitter with finer granuality */
+	ltntstools_pid_stats_update(ctx->libstats, pkt, 1);
+
+	if (ctx->doPacketStatistics) {
+		processPacketStats(ctx, pkt, filepos, ts);
+	}
+
+	if (ctx->doSCRStatistics) {
+		processSCRStats(ctx, pkt, filepos, ts);
+	}
+
+	if (ctx->doPESStatistics) {
+		/* Big caveat here: We expect the PES header to be contained
+		 * somewhere (anywhere) in this single packet, and we only parse
+		 * enough bytes to extract PTS and DTS.
+		 */
+		processPESStats(ctx, pkt, filepos, ts);
+	}
+
+	ctx->ts_total_packets++;
+}
+
 static void usage(const char *progname)
 {
 	printf("A tool to extract PCR/SCR PTS/DTS clocks from all pids in a MPEGTS file, or stream.\n");
+	printf("It skips anything in the input that isn't a transport packet, reported on lines that start with !SYNC.\n");
 	printf("Usage:\n");
 	printf("  -i <url> Eg: udp://227.1.20.45:4001?localaddr=192.168.20.45\n"
 		"           192.168.20.45 is the IP addr where we'll issue a IGMP join\n");
@@ -210,13 +237,6 @@ int clock_inspector(int argc, char *argv[])
 		exit(1);
 	}
 
-	int blen = 188 * 7;
-	uint8_t *buf = malloc(blen);
-	if (!buf) {
-		fprintf(stderr, "Unable to allocate buffer\n");
-		exit(1);
-	}
-
 	uint64_t fileLengthBytes = 0;
 	FILE *fh = fopen(ctx->iname, "rb");
 	if (fh) {
@@ -255,83 +275,12 @@ int clock_inspector(int argc, char *argv[])
 
 	signal(SIGINT, signal_handler);
 
-	time_t stopTime = time(NULL) + stopSeconds;
-
-	/* TODO: Migrate this to use the source-avio.[ch] framework */
-	uint64_t filepos = 0;
-	uint64_t streamPosition = 0;
-	while (__atomic_load_n(&gRunning, __ATOMIC_RELAXED)) {
-
-		if (stopSeconds) {
-			time_t now = time(NULL);
-			if (now > stopTime) {
-				signal_handler(1);
-			}
-		}
-
-		int rlen = avio_read(puc, buf, blen);
-		if (rlen == -EAGAIN) {
-			usleep(1 * 1000);
-			continue;
-		}
-		if (rlen < 0) {
-			//fprintf(stderr, "avio_read() < 0 read, ret = %d, shutting down\n", rlen);
-			break;
-		}
-
-#if 0
-		FILE *fh = fopen("/tmp/ci-delay.txt", "rb");
-		if (fh) {
-			char str[64] = { 0 };
-			fread(str, 1, sizeof(str), fh);
-			fclose(fh);
-
-			int delayms = atoi(str);
-			usleep(delayms * 1000);
-		}
-#endif
-
-		streamPosition += rlen;
-
-		/* Only process whole 188-byte packets. A trailing short packet (rlen not a
-		 * multiple of 188) is discarded rather than processed, since buf is reused
-		 * across reads and any bytes past rlen are stale or uninitialized. */
-		for (int i = 0; i + 188 <= rlen; i += 188) {
-
-			filepos = (streamPosition - rlen) + i;
-
-			uint8_t *p = (buf + i);
-
-			struct timeval ts;
-			gettimeofday(&ts, NULL);
-
-			/* Push one packet into the stats layer - so we can compute walltime and jitter with finer granuality */
-			ltntstools_pid_stats_update(ctx->libstats, p, 1);
-
-			if (ctx->doPacketStatistics) {
-				processPacketStats(ctx, p, filepos, ts);
-			}
-
-			if (ctx->doSCRStatistics) {
-				processSCRStats(ctx, p, filepos, ts);
-			}
-
-			if (ctx->doPESStatistics) {
-				/* Big caveat here: We expect the PES header to be contained
-				 * somewhere (anywhere) in this single packet, and we only parse
-				 * enough bytes to extract PTS and DTS.
-				 */
-				processPESStats(ctx, p, filepos, ts);
-			}
-
-			ctx->ts_total_packets++;
-
-		}
-		if (progressReport) {
-			fprintf(stderr, "\rprocessing ... %.02f%%",
-				(double)(((double)filepos / (double)fileLengthBytes) * 100.0));
-		}
+	const int noPackets = clock_inspector_read_input(puc, &gRunning, stopSeconds,
+		progressReport ? fileLengthBytes : 0, process_packet, ctx) < 0;
+	if (noPackets) {
+		signal_handler(0); /* With -L, the trend thread waits for the user to stop it. */
 	}
+
 	if (ctx->ws_port > 0) {
 		__atomic_store_n(&ctx->ws_threadTerminate, 1, __ATOMIC_RELAXED);
 		ws_interrupt(ctx); /* Unblocks the running lws_service() call from this thread. */
@@ -348,6 +297,14 @@ int clock_inspector(int argc, char *argv[])
 		fprintf(stderr, "\ndone\n");
 	}
 
+	if (noPackets) {
+		fprintf(stderr, "-i error, the input doesn't contain any transport packets\n");
+		ltntstools_notification_unregister_callbacks(ctx->libstats);
+		ltntstools_pid_stats_free(ctx->libstats);
+		free(ctx);
+		return 1;
+	}
+
 	printf("\n");
 	pidReport(ctx);
 	if (ctx->enableTrendReport) {
@@ -360,8 +317,6 @@ int clock_inspector(int argc, char *argv[])
 		ltntstools_pid_stats_free(ctx->libstats);
 		ctx->libstats = NULL;
 	}
-
-	free(buf);
 
 	if (ctx->order_asc_pts_output) {
 		for (int i = 0; i <= 0x1fff; i++) {

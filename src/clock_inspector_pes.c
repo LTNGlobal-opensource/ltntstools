@@ -174,6 +174,22 @@ void *trend_report_thread(void *tool_context)
     return NULL;
 }
 
+/* A PTS or DTS minus the SCR, in 27MHz ticks. They wrap at different times, so allow for only one of
+ * them having wrapped.
+ */
+static int64_t clock_minus_scr(int64_t clock, int64_t scr, int haveSCR)
+{
+	const int64_t wrap = (1LL << 33) * 300;
+	int64_t ticks = (clock * 300) - scr;
+
+	if (haveSCR && ticks > wrap / 2)
+		ticks -= wrap;
+	else if (haveSCR && ticks < -(wrap / 2))
+		ticks += wrap;
+
+	return ticks;
+}
+
 static ssize_t processPESHeader(uint8_t *buf, uint32_t lengthBytes, uint32_t pid, struct tool_context_s *ctx, uint64_t filepos, struct timeval ts,
 	int64_t prior_pes_delivery_ticks,
 	int64_t prior_pes_delivery_us)
@@ -300,7 +316,7 @@ static ssize_t processPESHeader(uint8_t *buf, uint32_t lengthBytes, uint32_t pid
 		int haveScrDriftMs = ctx->pids[ctx->scr_pid].scr_updateCount > 0;
 		pthread_mutex_unlock(&ctx->pids[ctx->scr_pid].clockLock);
 
-		int64_t pts_minus_scr_ticks = (p->pes.PTS * 300) - scrSnapshot;
+		int64_t pts_minus_scr_ticks = clock_minus_scr(p->pes.PTS, scrSnapshot, haveScrDriftMs);
 		double d_pts_minus_scr_ticks = pts_minus_scr_ticks;
 		d_pts_minus_scr_ticks /= 27000.0;
 
@@ -437,7 +453,7 @@ static ssize_t processPESHeader(uint8_t *buf, uint32_t lengthBytes, uint32_t pid
 		int haveScrDriftMs = ctx->pids[ctx->scr_pid].scr_updateCount > 0;
 		pthread_mutex_unlock(&ctx->pids[ctx->scr_pid].clockLock);
 
-		int64_t dts_minus_scr_ticks = (p->pes.DTS * 300) - scrSnapshot;
+		int64_t dts_minus_scr_ticks = clock_minus_scr(p->pes.DTS, scrSnapshot, haveScrDriftMs);
 		double d_dts_minus_scr_ticks = dts_minus_scr_ticks;
 		d_dts_minus_scr_ticks /= 27000.0;
 

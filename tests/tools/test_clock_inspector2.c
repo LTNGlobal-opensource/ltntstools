@@ -4,11 +4,8 @@
  * libltntstools that measure time, are compiled into this test with a simulated clock and input
  * (see CMakeLists.txt), so every column has to match, including walltime, drift and trends.
  *
- * There's one intended difference in the output. tstools_clock_inspector doesn't allow for the PTS
- * and PCR wrapping at different times, in the "minus SCR" columns and the BEHIND the PCR error. Its
- * output is corrected here, see correct_wraps(), and then has to match exactly.
- *
- * Only tstools_clock_inspector2 finds the packets in input that isn't aligned, see check_sync().
+ * Both use clock_inspector_input.c to find the packets in input that isn't aligned, so comparing them
+ * can't find a mistake in that. check_sync() has its own checks.
  *
  * Only tstools_clock_inspector2 has the conformance checks. Their lines, !SPEC and +SPEC, are moved
  * to spec.txt before comparing, and are checked separately.
@@ -16,7 +13,6 @@
 #include "tool_test.h"
 
 #include <dirent.h>
-#include <math.h>
 #include <sys/stat.h>
 
 #include "clock_inspector_public.h"
@@ -84,18 +80,6 @@ int fake_avio_close(AVIOContext *s) { return 0; }
 /* ---- Replacements for clock_inspector_ws.c and clock_inspector_misc.c ---- */
 
 static FILE *wsLog;
-static int correctWraps; /* Boolean, running tstools_clock_inspector */
-
-/* The PTS or DTS minus the PCR, in 27MHz ticks, allowing for only one of them having wrapped. */
-static int64_t correct_wrap(int64_t ticks)
-{
-	const int64_t wrap = (1LL << 33) * 300;
-	if (ticks > wrap / 2)
-		return ticks - wrap;
-	if (ticks < -(wrap / 2))
-		return ticks + wrap;
-	return ticks;
-}
 
 int ws_initialize(struct tool_context_s *ctx) { return 0; }
 void ws_interrupt(struct tool_context_s *ctx) { }
@@ -104,8 +88,6 @@ void *ws_thread_func(void *tool_context) { return NULL; }
 
 static void log_clock(const char *type, uint16_t pid, int64_t ticks, int64_t driftMs, double intervalMs, int have, double scrDriftMs, struct timeval ts)
 {
-	if (correctWraps && have)
-		scrDriftMs = (double)correct_wrap(llround(scrDriftMs * 27000.0)) / 27000.0;
 	fprintf(wsLog, "%s %04x %" PRIi64 " %" PRIi64 " %f %d %f %d.%06d\n", type, pid, ticks, driftMs, intervalMs,
 		have, scrDriftMs, (int)ts.tv_sec, (int)ts.tv_usec);
 }
@@ -340,7 +322,6 @@ static void run_expect(const char *dir, tool_main tool, char **args, int expecte
 	pid_t pid = fork();
 	if (pid == 0) {
 		clockUs = reads[0].us - 1000000;
-		correctWraps = tool == clock_inspector;
 		mkdir(dir, 0755);
 		if (chdir(dir) != 0 || !freopen("stdout.txt", "w", stdout) ||
 			(expected && !freopen("stderr.txt", "w", stderr)) || !(wsLog = fopen("websocket.txt", "w")))
@@ -393,65 +374,6 @@ static int has_arg(char **args, const char *arg)
 	return 0;
 }
 
-/* Rewrites tstools_clock_inspector's output as it would be if it allowed for the clocks wrapping.
- * Each PTS line has its error lines before it, and the BEHIND error is first. With -R, the PTS lines
- * are only printed at the end, so there's nothing to correct that error with, and it's removed.
- */
-static void correct_wraps(const char *file, char **args)
-{
-	unsigned int pcrPID = 0x31;
-	for (int i = 0; args[i]; i++) {
-		if (strcmp(args[i], "-S") == 0)
-			pcrPID = strtoul(args[i + 1], NULL, 16);
-	}
-	const int reordered = has_arg(args, "-R");
-	const int warnings = !reordered && !has_arg(args, "-Z");
-
-	char line[1024], errors[4096] = "";
-	int havePCR = 0;
-	FILE *in = fopen(file, "r"), *out = fopen("corrected.tmp", "w");
-	if (!in || !out) {
-		fprintf(stderr, "FAIL: can't correct %s\n", file);
-		exit(1);
-	}
-	while (fgets(line, sizeof(line), in)) {
-		unsigned int pid;
-		int before = 0, after = 0;
-		int64_t minus;
-
-		if (sscanf(line, "SCR #%*d -- %*x %*d %x", &pid) == 1 && pid == pcrPID)
-			havePCR = 1;
-
-		if (strncmp(line, "!PTS #", 6) == 0 && strstr(line, " Error. ")) {
-			if (strstr(line, "BEHIND the PCR"))
-				continue;
-			if (reordered)
-				fputs(line, out);
-			else
-				strncat(errors, line, sizeof(errors) - strlen(errors) - 1);
-			continue;
-		}
-
-		if (sscanf(line, "%*[PD]TS #%*s -- %*s %*s %*s %*s %*s %*s %*s%n %" SCNd64 " %*f%n", &before, &minus, &after) == 1 && after) {
-			if (havePCR)
-				minus = correct_wrap(minus);
-			if (line[0] == 'P') {
-				if (minus < 0 && warnings)
-					fprintf(out, "!PTS #%.9s Error. BEHIND\n", line + 5);
-				fputs(errors, out);
-				errors[0] = 0;
-			}
-			fprintf(out, "%.*s %10" PRIi64 " %9.2f%s", before, line, minus, (double)minus / 27000.0, line + after);
-			continue;
-		}
-		fputs(line, out);
-	}
-	fputs(errors, out);
-	fclose(in);
-	fclose(out);
-	CHECK(rename("corrected.tmp", file) == 0);
-}
-
 /* expect: a string that must be in the output, so that empty output can't pass. */
 static void compare(const char *stream, char **args, const char *expect)
 {
@@ -465,12 +387,6 @@ static void compare(const char *stream, char **args, const char *expect)
 		CHECK(!contains("spec.txt", "SPEC"));
 
 	int found = contains("new/stdout.txt", expect);
-
-	correct_wraps("old/stdout.txt", args);
-	/* The corrected errors don't have the time that's at the end of the line. */
-	CHECK(system(has_arg(args, "-R") ?
-		"grep -v 'BEHIND the PCR' new/stdout.txt > stdout.tmp; mv stdout.tmp new/stdout.txt" :
-		"sed 's/ The PTS is arriving BEHIND the PCR.*/ BEHIND/' new/stdout.txt > stdout.tmp; mv stdout.tmp new/stdout.txt") == 0);
 
 	int same = system("diff -r old new | head -20 >&2; diff -r old new >/dev/null") == 0;
 	if (!same || !found) {
@@ -578,10 +494,10 @@ static void set_input_edited(int at, int insert, int readSize)
 #define NORMALIZE "grep -v '^!SYNC' %s/stdout.txt | sed -E 's/^((SCR|PTS|DTS) #[0-9]+ -- )[0-9a-f]+ +[0-9]+/\\1/' > %s.txt"
 
 /* Every packet has to be found, so the output is the same as for the clean stream. */
-static void check_same_packets(const char *name)
+static void check_same_packets(tool_main tool, const char *name)
 {
 	char cmd[512];
-	run_in("sync", clock_inspector2, ARGS("-p", "-S", "0x31"));
+	run_in("sync", tool, ARGS("-p", "-S", "0x31"));
 	snprintf(cmd, sizeof(cmd), NORMALIZE "; diff aligned.txt sync.txt | head -5 >&2; cmp -s aligned.txt sync.txt", "sync", "sync");
 	if (system(cmd) != 0) {
 		fprintf(stderr, "FAIL: %s: the output isn't the same as when it's aligned\n", name);
@@ -589,7 +505,22 @@ static void check_same_packets(const char *name)
 	}
 }
 
-static void check_sync(void)
+/* The output is the same as without corrupt sync bytes, including the arrival times. Except for the
+ * bitrate, which libltntstools restarts because it sees a corrupt packet as a CC error. And
+ * tstools_clock_inspector measures the drift, in the last column, when it processes the packet and
+ * not when it arrived.
+ */
+static void check_corrupt(tool_main tool)
+{
+	char cmd[512];
+	snprintf(cmd, sizeof(cmd), "for d in clean corrupt; do grep -v '^+TS PCR' $d/stdout.txt | sed -E '%s' > $d.txt; done;"
+		"diff clean.txt corrupt.txt | head -8 >&2; cmp -s clean.txt corrupt.txt",
+		tool == clock_inspector ? "s/^((SCR|PTS|DTS) #.*[^ ]) +-?[0-9]+$/\\1/" : "");
+	CHECK(system(cmd) == 0);
+	CHECK(!contains("corrupt/stdout.txt", "!SYNC"));
+}
+
+static void check_sync(tool_main tool)
 {
 	char cmd[512], text[128];
 
@@ -605,7 +536,7 @@ static void check_sync(void)
 	CHECK(bytes == STREAM_PACKETS * 188);
 
 	set_input_edited(0, 0, 7 * 188);
-	run_in("aligned", clock_inspector2, ARGS("-p", "-S", "0x31"));
+	run_in("aligned", tool, ARGS("-p", "-S", "0x31"));
 	CHECK(!contains("aligned/stdout.txt", "!SYNC"));
 	CHECK(contains("aligned/stdout.txt", "PTS #000000050"));
 	snprintf(cmd, sizeof(cmd), NORMALIZE, "aligned", "aligned");
@@ -617,7 +548,7 @@ static void check_sync(void)
 		if (STREAM_PACKETS * 188 / readSizes[i] >= MAX_READS)
 			continue;
 		set_input_edited(0, 0, readSizes[i]);
-		check_same_packets("read size");
+		check_same_packets(tool, "read size");
 		CHECK(!contains("sync/stdout.txt", "!SYNC"));
 	}
 
@@ -625,7 +556,7 @@ static void check_sync(void)
 	const int inserts[] = { 1, 40, 187, 188, 190, 500, 564, 1316, 1999 };
 	for (int i = 0; i < 9; i++) {
 		set_input_edited(0, inserts[i], 7 * 188);
-		check_same_packets("text at the start");
+		check_same_packets(tool, "text at the start");
 		CHECK(contains("sync/stdout.txt", "!SYNC No transport packet at position 0,"));
 		snprintf(text, sizeof(text), "!SYNC Found transport packets at position %d, skipped %d bytes", inserts[i], inserts[i]);
 		CHECK(contains("sync/stdout.txt", text));
@@ -635,12 +566,12 @@ static void check_sync(void)
 		CHECK(contains("sync/stdout.txt", text));
 	}
 	set_input_edited(0, 40, 100);
-	check_same_packets("text at the start, in small reads");
+	check_same_packets(tool, "text at the start, in small reads");
 
 	/* Text between two packets, at each position in a read */
 	for (int packet = 500; packet < 507; packet++) {
 		set_input_edited(packet * 188, 40, 7 * 188);
-		check_same_packets("text between packets");
+		check_same_packets(tool, "text between packets");
 		snprintf(text, sizeof(text), "!SYNC Found transport packets at position %d, skipped 40 bytes", packet * 188 + 40);
 		CHECK(contains("sync/stdout.txt", text));
 	}
@@ -648,7 +579,7 @@ static void check_sync(void)
 	/* Bytes missing from the middle of a packet. Only that packet and the next can be affected. */
 	for (int packet = 500; packet < 507; packet++) {
 		set_input_edited(packet * 188 + 100, -50, 7 * 188);
-		run_in("sync", clock_inspector2, ARGS("-p", "-S", "0x31"));
+		run_in("sync", tool, ARGS("-p", "-S", "0x31"));
 		snprintf(text, sizeof(text), "!SYNC No transport packet at position %d,", (packet + 1) * 188);
 		CHECK(contains("sync/stdout.txt", text));
 		snprintf(text, sizeof(text), "!SYNC Found transport packets at position %d, skipped 138 bytes", (packet + 2) * 188 - 50);
@@ -658,17 +589,23 @@ static void check_sync(void)
 		CHECK(system("test $(grep -c '^pid: ' sync/stdout.txt) = $(grep -c '^pid: ' aligned/stdout.txt)") == 0);
 	}
 
-	/* A corrupt sync byte isn't a loss of alignment. The same as tstools_clock_inspector, wherever it
-	 * is in a read, including the arrival times.
-	 */
+	/* A corrupt sync byte isn't a loss of alignment, wherever it is in a read. */
+	generate(1000 * 90000LL, 200, CLEAN);
+	run_in("clean", tool, ARGS("-p", "-S", "0x31"));
 	for (int variant = 0; variant < 8; variant++) {
+		int corrupted = 0;
 		generate(1000 * 90000LL, 200, CLEAN);
 		for (int i = 20 + variant; i < readCount; i += 10) {
 			const int last = (reads[i].bytes / 188 - 1) * 188;
-			reads[i].data[variant % 2 ? 0 : last] = 0x46;
+			uint8_t *pkt = reads[i].data + (variant % 2 ? 0 : last);
+			if (!(pkt[3] & 0x20)) { /* The PCR in a corrupt packet is ignored */
+				pkt[0] = 0x46;
+				corrupted++;
+			}
 		}
-		compare("corrupt sync byte", ARGS("-p", "-S", "0x31"), "PTS #");
-		CHECK(!contains("new/stdout.txt", "!SYNC"));
+		CHECK(corrupted > 5);
+		run_in("corrupt", tool, ARGS("-p", "-S", "0x31"));
+		check_corrupt(tool);
 	}
 
 	/* When it's the last packet in the input, there isn't another one to wait for */
@@ -676,8 +613,10 @@ static void check_sync(void)
 	reads[readCount - 1].bytes -= 100; /* Remove the incomplete packet */
 	if (reads[readCount - 1].bytes == 0)
 		readCount--;
+	run_in("clean", tool, ARGS("-p", "-S", "0x31"));
 	reads[readCount - 1].data[reads[readCount - 1].bytes - 188] = 0x46;
-	compare("corrupt last packet", ARGS("-p", "-S", "0x31"), "PTS #");
+	run_in("corrupt", tool, ARGS("-p", "-S", "0x31"));
+	check_corrupt(tool);
 
 	/* The stream ends while searching */
 	static uint8_t zeros[5000];
@@ -688,14 +627,14 @@ static void check_sync(void)
 		reads[readCount] = reads[0];
 		memset(reads[readCount++].data, 0, 7 * 188);
 	}
-	run_in("sync", clock_inspector2, ARGS("-p", "-S", "0x31"));
+	run_in("sync", tool, ARGS("-p", "-S", "0x31"));
 	snprintf(text, sizeof(text), "!SYNC No more transport packets, the search started at position %d", 101 * 7 * 188);
 	CHECK(contains("sync/stdout.txt", text));
 
 	/* Too short to search, but valid */
 	for (int packets = 1; packets < 4; packets++) {
 		set_input(stream, packets * 188, 7 * 188);
-		run_in("sync", clock_inspector2, ARGS("-p", "-S", "0x31"));
+		run_in("sync", tool, ARGS("-p", "-S", "0x31"));
 		CHECK(contains("sync/stdout.txt", "SCR #000000001"));
 		CHECK(!contains("sync/stdout.txt", "!SYNC"));
 	}
@@ -704,13 +643,13 @@ static void check_sync(void)
 	const int sizes[] = { 1, 187, 188, 563, 564, 5000 };
 	for (int i = 0; i < 6; i++) {
 		set_input(zeros, sizes[i], 7 * 188);
-		run_expect("sync", clock_inspector2, ARGS("-p", "-S", "0x31"), 1);
+		run_expect("sync", tool, ARGS("-p", "-S", "0x31"), 1);
 		CHECK(contains("sync/stderr.txt", "doesn't contain any transport packets"));
 	}
 
 	/* An empty input isn't an error */
 	set_input(zeros, 0, 7 * 188);
-	run_in("sync", clock_inspector2, ARGS("-p", "-S", "0x31"));
+	run_in("sync", tool, ARGS("-p", "-S", "0x31"));
 }
 
 static const struct
@@ -771,7 +710,8 @@ int main(int argc, char *argv[])
 	}
 	if (argc == 1 || strcmp(argv[1], "sync") == 0) {
 		ran++;
-		check_sync();
+		check_sync(clock_inspector);
+		check_sync(clock_inspector2);
 	}
 	if (argc == 1 || strcmp(argv[1], "violations") == 0) {
 		ran++;

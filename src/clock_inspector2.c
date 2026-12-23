@@ -5,14 +5,8 @@
  * The output is intended to be identical to tstools_clock_inspector, so that they can be compared.
  * Everything here is either reading the input, or printing what the analyzer measured.
  *
- * There's one difference: the PTS and DTS "minus SCR" columns, and the error when a PTS is behind the
- * PCR, allow for the clocks wrapping at different times.
- *
- * The other exception is the conformance checks, that only this tool has. Every line about them starts with
+ * The exception is the conformance checks, that only this tool has. Every line about them starts with
  * !SPEC (a violation) or +SPEC (the totals, at the end). -Z removes them.
- *
- * Only this tool finds the transport packets in input that doesn't start with one, or that has bytes
- * missing or added. It reports that on lines that start with !SYNC.
  *
  * These parts are shared with tstools_clock_inspector. They only use the tool_context_s fields that
  * are set in this file:
@@ -20,6 +14,7 @@
  *  - ordered_clock_insert(), ordered_clock_dump() clock_inspector_pes.c
  *  - ws_*()                                       clock_inspector_ws.c
  *  - kernel_check_socket_sizes()                  clock_inspector_misc.c
+ *  - clock_inspector_read_input()                 clock_inspector_input.c
  */
 #include "clock_inspector_public.h"
 
@@ -60,7 +55,7 @@ static void usage(const char *progname)
 	printf("A tool to extract PCR/SCR PTS/DTS clocks from all pids in a MPEGTS file, or stream.\n");
 	printf("This is tstools_clock_inspector, using the libltntstools clock analyzer. The output is the same,\n");
 	printf("with additional checks against ISO13818-1 and TR 101 290, on lines that start with !SPEC and +SPEC.\n");
-	printf("It also skips anything in the input that isn't a transport packet, reported on lines that start with !SYNC.\n");
+	printf("It skips anything in the input that isn't a transport packet, reported on lines that start with !SYNC.\n");
 	printf("Usage:\n");
 	printf("  -i <url> Eg: udp://227.1.20.45:4001?localaddr=192.168.20.45\n"
 		"           192.168.20.45 is the IP addr where we'll issue a IGMP join\n");
@@ -483,65 +478,9 @@ static void *trend_thread(void *arg)
 
 /* ---- Input ---- */
 
-#define READ_BYTES (7 * 188)
-#define SYNC_BYTES (3 * 188) /* ltntstools_findSyncPosition() needs three packets */
-
-/* Bytes that have been read, but not processed. */
-struct input_s
+static void process_packet(void *userContext, uint8_t *pkt, uint64_t filepos, struct timeval ts)
 {
-	uint8_t buf[SYNC_BYTES + READ_BYTES];
-	int length;
-	uint64_t position;        /* Of buf[0], in the input */
-
-	int synced;               /* Boolean. buf[0] is the start of a packet */
-	int reported;             /* Boolean. The user knows that we're searching */
-	uint64_t searchPosition;  /* Where the search started */
-
-	int held;                 /* Boolean. buf[0] is a complete packet, that arrived at heldTime */
-	struct timeval heldTime;
-};
-
-static void input_consume(struct input_s *in, int bytes)
-{
-	in->length -= bytes;
-	in->position += bytes;
-	memmove(in->buf, in->buf + bytes, in->length);
-}
-
-/* Discard anything before the first packet. Returns a boolean, 0 if more input is needed. */
-static int input_sync(struct input_s *in)
-{
-	/* Don't delay a stream that starts with less than three packets, when they look right. */
-	if (in->position == 0 && in->length >= 188 && in->length < SYNC_BYTES) {
-		int valid = 1;
-		for (int i = 0; i + 188 <= in->length; i += 188) {
-			valid &= ltntstools_sync_present(in->buf + i);
-		}
-		in->synced = valid;
-	}
-
-	while (!in->synced && in->length >= SYNC_BYTES) {
-		/* This only checks the first 188 positions. */
-		int offset = ltntstools_findSyncPosition(in->buf, in->length);
-		in->synced = offset >= 0;
-
-		if (offset != 0 && !in->reported) {
-			printf("!SYNC No transport packet at position %" PRIu64 ", searching for the next one\n", in->position);
-			in->reported = 1;
-		}
-		input_consume(in, offset >= 0 ? offset : 188);
-	}
-
-	if (in->synced && in->reported) {
-		printf("!SYNC Found transport packets at position %" PRIu64 ", skipped %" PRIu64 " bytes\n",
-			in->position, in->position - in->searchPosition);
-		in->reported = 0;
-	}
-	return in->synced;
-}
-
-static void process_packet(struct tool2_context_s *t2, uint8_t *pkt, uint64_t filepos, struct timeval ts)
-{
+	struct tool2_context_s *t2 = userContext;
 	struct tool_context_s *ctx = t2->ctx;
 
 	t2->filepos = filepos;
@@ -558,85 +497,6 @@ static void process_packet(struct tool2_context_s *t2, uint8_t *pkt, uint64_t fi
 	}
 
 	ctx->ts_total_packets++;
-}
-
-/* Process every complete packet. ended: there's no more input to wait for. */
-static void process_buffer(struct tool2_context_s *t2, struct input_s *in, int ended)
-{
-	while (in->synced || input_sync(in)) {
-		int i = 0;
-		for (; i + 188 <= in->length; i += 188) {
-			uint8_t *pkt = in->buf + i;
-
-			struct timeval ts;
-			gettimeofday(&ts, NULL);
-			if (in->held) {
-				ts = in->heldTime;
-				in->held = 0;
-			}
-
-			/* One bad sync byte is a corrupt packet. Two in a row, and we've lost the alignment. */
-			if (!ltntstools_sync_present(pkt)) {
-				if (i + 188 < in->length) {
-					in->synced = ltntstools_sync_present(pkt + 188);
-				} else if (!ended) {
-					in->held = 1; /* Until the next one arrives */
-					in->heldTime = ts;
-				}
-				if (!in->synced || in->held)
-					break;
-			}
-
-			process_packet(t2, pkt, in->position + i, ts);
-		}
-		input_consume(in, i);
-
-		if (in->synced)
-			break; /* Needs more input */
-		in->searchPosition = in->position;
-	}
-}
-
-/* Returns when the input ends, or the user stops the tool. 0 on success, or -1 if the input
- * doesn't contain any transport packets.
- */
-static int process_input(struct tool2_context_s *t2, AVIOContext *puc, int progressReport, uint64_t fileLengthBytes, int stopSeconds)
-{
-	struct input_s in = { 0 };
-	const time_t stopTime = time(NULL) + stopSeconds;
-
-	while (__atomic_load_n(&g_running, __ATOMIC_RELAXED)) {
-
-		if (stopSeconds && time(NULL) > stopTime) {
-			signal_handler(SIGINT); /* After this buffer */
-		}
-
-		/* There's always space. Less than SYNC_BYTES are left by process_buffer(). */
-		int rlen = avio_read(puc, in.buf + in.length, READ_BYTES);
-		if (rlen == -EAGAIN) {
-			usleep(1 * 1000);
-			continue;
-		}
-		if (rlen < 0) {
-			break;
-		}
-		in.length += rlen;
-
-		process_buffer(t2, &in, 0);
-
-		if (progressReport) {
-			fprintf(stderr, "\rprocessing ... %.02f%%",
-				((double)t2->filepos / (double)fileLengthBytes) * 100.0);
-		}
-	}
-	process_buffer(t2, &in, 1);
-
-	if (in.reported) {
-		printf("!SYNC No more transport packets, the search started at position %" PRIu64 "\n", in.searchPosition);
-	}
-
-	const int empty = in.position == 0 && in.length == 0;
-	return t2->ctx->ts_total_packets == 0 && !empty ? -1 : 0;
 }
 
 static void ordered_clocks_print(struct tool_context_s *ctx)
@@ -857,7 +717,8 @@ int clock_inspector2(int argc, char *argv[])
 
 	signal(SIGINT, signal_handler);
 
-	const int noPackets = process_input(t2, puc, progressReport, fileLengthBytes, stopSeconds) < 0;
+	const int noPackets = clock_inspector_read_input(puc, &g_running, stopSeconds,
+		progressReport ? fileLengthBytes : 0, process_packet, t2) < 0;
 	avio_close(puc);
 
 	__atomic_store_n(&g_running, 0, __ATOMIC_RELAXED);

@@ -76,6 +76,7 @@ ltntstools_tool_test(test_clock_inspector_pes LIBS avformat avcodec avutil SOURC
 set(_lib ${PROJECT_SOURCE_DIR}/deps/libltntstools/src)
 ltntstools_tool_test(test_clock_inspector2 NO_TEST LIBS avformat avcodec avutil SOURCES
   ${PROJECT_SOURCE_DIR}/src/clock_inspector.c
+  ${PROJECT_SOURCE_DIR}/src/clock_inspector_input.c
   ${PROJECT_SOURCE_DIR}/src/clock_inspector_pcr.c
   ${PROJECT_SOURCE_DIR}/src/clock_inspector_pes.c
   ${PROJECT_SOURCE_DIR}/src/clock_inspector_ts.c
