@@ -54,20 +54,29 @@ static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char
 
 #ifdef __APPLE__
 #define iphdr ip
+/* MacOS doesn't give us an etherher, but a loophead 4 byte header instead */
+#define LINK_HEADER_BYTES 4
+#endif
+#ifdef __linux__
+#define LINK_HEADER_BYTES ((int)sizeof(struct ether_header))
 #endif
 
 static void *source_pcap_raw_cb(void *userContext, const struct pcap_pkthdr *hdr, const u_char *pkt)
 {
 	struct tool_ctx_s *ctx = (struct tool_ctx_s *)userContext;
 
-	if (hdr->len < sizeof(struct ether_header) + sizeof(struct iphdr) + sizeof(struct udphdr))
+	/* Only caplen bytes are present in pkt. The packet's own length on the wire (len),
+	 * and the lengths in its headers, can be larger, so never trust them for reads.
+	 */
+	int capturedPayloadBytes = (int)hdr->caplen -
+		(int)(LINK_HEADER_BYTES + sizeof(struct iphdr) + sizeof(struct udphdr));
+	if (capturedPayloadBytes < 0)
 		return NULL;
 
 #ifdef __APPLE__
 	{
-		/* MacOS doesn't give us an etherher, but a loophead 4 byte header instead */
-		struct iphdr *iphdr = (struct iphdr *)((u_char *)pkt + 4);
-		if (*(pkt + 4) != 0x45) /* Check this is a IP header version 4, 20 bytes long */
+		struct iphdr *iphdr = (struct iphdr *)((u_char *)pkt + LINK_HEADER_BYTES);
+		if (*(pkt + LINK_HEADER_BYTES) != 0x45) /* Check this is a IP header version 4, 20 bytes long */
 			return NULL;
 #endif
 #ifdef __linux__
@@ -88,6 +97,21 @@ static void *source_pcap_raw_cb(void *userContext, const struct pcap_pkthdr *hdr
 		struct udphdr *udphdr = (struct udphdr *)((u_char *)iphdr + sizeof(struct iphdr));
 		uint8_t *ptr = (uint8_t *)((uint8_t *)udphdr + sizeof(struct udphdr));
 
+#ifdef __linux__
+		int lengthPayloadBytes = ntohs(udphdr->len) - (int)sizeof(struct udphdr);
+#endif
+#ifdef __APPLE__
+		int lengthPayloadBytes = ntohs(udphdr->uh_ulen) - (int)sizeof(struct udphdr);
+#endif
+		if (lengthPayloadBytes < 0)
+			return NULL; /* Malformed */
+
+		/* Decide this from the full length, before any truncated payload is trimmed. */
+		int isRTP = (lengthPayloadBytes > 12) && ((lengthPayloadBytes - 12) % 188 == 0);
+
+		if (lengthPayloadBytes > capturedPayloadBytes)
+			lengthPayloadBytes = capturedPayloadBytes;
+
 		if (ctx->verbose > 2) {
 			struct in_addr dstaddr, srcaddr;
 #ifdef __APPLE__
@@ -105,30 +129,27 @@ static void *source_pcap_raw_cb(void *userContext, const struct pcap_pkthdr *hdr
 			snprintf(dst, sizeof(dst), "%s:%d", inet_ntoa(dstaddr), ntohs(udphdr->dest));
 #endif
 
-			printf("%s -> %s : %4d : %02x %02x %02x %02x\n",
-				
+			printf("%s -> %s : %4d :",
 				src, dst,
 #ifdef __APPLE__
-				ntohs(udphdr->uh_ulen),
+				ntohs(udphdr->uh_ulen)
 #endif
 #ifdef __linux__
-				ntohs(udphdr->len),
+				ntohs(udphdr->len)
 #endif
-				ptr[0], ptr[1], ptr[2], ptr[3]);
+				);
+			for (int i = 0; i < 4 && i < lengthPayloadBytes; i++)
+				printf(" %02x", ptr[i]);
+			printf("\n");
 		}
 
-#ifdef __linux__
-		int lengthPayloadBytes = ntohs(udphdr->len) - sizeof(struct udphdr);
-#endif
-#ifdef __APPLE__
-		int lengthPayloadBytes = ntohs(udphdr->uh_ulen) - sizeof(struct udphdr);
-#endif
-		
-		if ((lengthPayloadBytes > 12) && ((lengthPayloadBytes - 12) % 188 == 0)) {
-			/* It's RTP */
+		if (isRTP) {
 			ptr += 12;
 			lengthPayloadBytes -= 12;
 		}
+
+		if (lengthPayloadBytes < 188)
+			return NULL; /* No complete transport packets */
 
 		process_transport_buffer(ctx, ptr, lengthPayloadBytes);
 	}
@@ -271,7 +292,7 @@ static void usage(const char *progname)
 static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char *buf, int byteCount)
 {
 	if (ctx->verbose >= 2) {
-		for (int j = 0; j < byteCount; j += 188) {
+		for (int j = 0; j + 188 <= byteCount; j += 188) {
 			uint16_t pidnr = ltntstools_pid(buf + j);
 			if (pidnr == ctx->smpte2038PID) {
 				for (int i = 0; i < 188; i++)
