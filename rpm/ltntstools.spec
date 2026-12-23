@@ -120,6 +120,7 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_smpte2038_inspector: Exit with an error when a network interface can't be opened.
   tstools_clock_inspector2: New tool. The same as tstools_clock_inspector, but using the clock analyzer in libltntstools, to compare them.
   tstools_clock_inspector2: Check the PCR interval and jumps, decode order, PTS before DTS, PTS interval, and video that arrives after its decode time. Lines start with SPEC, disable with -Z.
+  tstools_clock_inspector2: Find the transport packets when the input doesn't start with one, or has bytes missing. Exit with an error if there aren't any.
   tstools_clock_inspector2: Don't report that the PTS is behind the PCR, or the wrong difference, when only one of the clocks has wrapped.
   tstools_tr101290_analyzer: Print the full usage when -i is missing.
   tstools_tr101290_analyzer: -v prints the summary of every event, and -v -v the packet details. Previously these needed one more -v each.
