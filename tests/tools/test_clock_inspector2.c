@@ -365,6 +365,24 @@ static int contains(const char *file, const char *text)
 	return found;
 }
 
+/* The column "Errors:" begins at on every +SPEC totals line: the same on all of them, else -1. */
+static int spec_errors_column(const char *file)
+{
+	char line[1024];
+	int column = -2;
+	FILE *fh = fopen(file, "r");
+	while (fh && fgets(line, sizeof(line), fh)) {
+		if (strncmp(line, "+SPEC pid: ", 11) != 0)
+			continue;
+		const char *at = strstr(line, " Errors: ");
+		int c = at ? (int)(at - line) + 1 : -1;
+		column = column == -2 || column == c ? c : -1;
+	}
+	if (fh)
+		fclose(fh);
+	return column;
+}
+
 static int has_arg(char **args, const char *arg)
 {
 	for (int i = 0; args[i]; i++) {
@@ -439,16 +457,19 @@ static void check_violations(void)
 	check_spec("pid 0x0100 Decode time didn't increase, it changed by 0.000 ms", 1);
 	check_spec(" is before the DTS ", 1);
 	/* And nothing else */
-	check_spec("+SPEC pid: 0x0031 PCRs: 398 errors: interval 2, jump 1 (signalled clock changes: 1)", 1);
-	check_spec("+SPEC pid: 0x0100 PTSs: 174 errors: decode order 1, PTS before DTS 1, PTS interval 1\n", 1);
-	check_spec("errors: late 1 (lowest margin before decode: -", 1);
-	check_spec("+SPEC pid: 0x0101 PTSs: 200 errors: decode order 0, PTS before DTS 0, PTS interval 0\n", 1);
+	check_spec("+SPEC pid: 0x0031 398 PCRs checked.                      Errors: interval 2, jump 1 (signalled clock changes: 1)", 1);
+	check_spec("+SPEC pid: 0x0100 174 PTSs checked.                      Errors: decode order 1, PTS before DTS 1, PTS interval 1\n", 1);
+	check_spec(" video PES arrivals ", 1);
+	check_spec(" Errors: late 1 (lowest margin before decode: -", 1);
+	/* "Errors:" lines up: after "+SPEC pid: 0x0031 ", a 10 digit count, " video PES arrivals checked." and a space */
+	CHECK(spec_errors_column("spec.txt") == 18 + 10 + 28 + 1);
+	check_spec("+SPEC pid: 0x0101 200 PTSs checked.                      Errors: decode order 0, PTS before DTS 0, PTS interval 0\n", 1);
 
 	compare("violations", ARGS("-p", "-S", "0x31", "-Z"), "PTS #");
 
 	/* tstools_clock_inspector doesn't have -I */
 	run_in("limit", clock_inspector2, ARGS("-s", "-S", "0x31", "-I", "100"));
-	CHECK(contains("limit/stdout.txt", "errors: interval 1, jump 1"));
+	CHECK(contains("limit/stdout.txt", " Errors: interval 1, jump 1"));
 	CHECK(!contains("limit/stdout.txt", "PCR interval is 59.99"));
 }
 
@@ -696,7 +717,7 @@ int main(int argc, char *argv[])
 			compare(name, ARGS("-p", "-S", streams[i].pcrPID), "PTS #");
 			check_spec("!SPEC", 0);
 			CHECK(!contains("new/stdout.txt", "BEHIND")); /* Including when the clocks wrap */
-			check_spec("errors: late 0 (lowest margin before decode: ", 1);
+			check_spec("Errors: late 0 (lowest margin before decode: ", 1);
 		} else {
 			compare(name, ARGS("-p", "-S", streams[i].pcrPID), "PTS #");
 			check_spec("PCR jumped by", 1);

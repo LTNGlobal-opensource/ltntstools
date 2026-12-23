@@ -160,6 +160,18 @@ static void spec_arrival(struct tool2_context_s *t2, const struct ltntstools_clo
 		time_string(t2->ctx->current_stream_time, str));
 }
 
+/* "+SPEC pid: 0x0100 174 PTSs checked.", padded so "Errors:" begins in the same column on every line, for
+ * counts of up to SPEC_TOTAL_COUNT_DIGITS digits.
+ */
+#define SPEC_TOTAL_COUNT_DIGITS 10
+#define SPEC_TOTAL_WIDTH (SPEC_TOTAL_COUNT_DIGITS + sizeof(" video PES arrivals checked.") - 1)
+static void spec_total_begin(int pid, uint64_t count, const char *noun)
+{
+	char what[64];
+	snprintf(what, sizeof(what), "%" PRIu64 " %s checked.", count, noun);
+	printf("+SPEC pid: 0x%04x %-*s ", pid, (int)SPEC_TOTAL_WIDTH, what);
+}
+
 static void spec_totals_print(struct tool2_context_s *t2)
 {
 	for (int i = 0; i < MAX_PIDS; i++) {
@@ -168,16 +180,19 @@ static void spec_totals_print(struct tool2_context_s *t2)
 			continue;
 
 		if (r.pcr.count) {
-			printf("+SPEC pid: 0x%04x PCRs: %" PRIu64 " errors: interval %" PRIu64 ", jump %" PRIu64 " (signalled clock changes: %" PRIu64 ")\n",
-				i, r.pcr.count, r.pcrIntervalCount, r.pcrJumpCount, r.discontinuityCount);
+			spec_total_begin(i, r.pcr.count, "PCRs");
+			printf("Errors: interval %" PRIu64 ", jump %" PRIu64 " (signalled clock changes: %" PRIu64 ")\n",
+				r.pcrIntervalCount, r.pcrJumpCount, r.discontinuityCount);
 		}
 		if (r.pts.count) {
-			printf("+SPEC pid: 0x%04x PTSs: %" PRIu64 " errors: decode order %" PRIu64 ", PTS before DTS %" PRIu64 ", PTS interval %" PRIu64 "\n",
-				i, r.pts.count, r.dtsOrderCount, r.ptsBeforeDTSCount, r.ptsIntervalCount);
+			spec_total_begin(i, r.pts.count, "PTSs");
+			printf("Errors: decode order %" PRIu64 ", PTS before DTS %" PRIu64 ", PTS interval %" PRIu64 "\n",
+				r.dtsOrderCount, r.ptsBeforeDTSCount, r.ptsIntervalCount);
 		}
 		if (r.arrivalCount) {
-			printf("+SPEC pid: 0x%04x Video PES arrivals: %" PRIu64 " errors: late %" PRIu64 " (lowest margin before decode: %.3f ms)\n",
-				i, r.arrivalCount, r.pesLateCount, (double)r.arrivalMarginMinTicks / 27000.0);
+			spec_total_begin(i, r.arrivalCount, "video PES arrivals");
+			printf("Errors: late %" PRIu64 " (lowest margin before decode: %.3f ms)\n",
+				r.pesLateCount, (double)r.arrivalMarginMinTicks / 27000.0);
 		}
 	}
 }
