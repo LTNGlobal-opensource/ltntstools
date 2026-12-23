@@ -39,3 +39,4 @@ target_include_directories(test_ntt_input BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_
 ltntstools_tool_test(test_pat_input LIBS dvbpsi SOURCES ${PROJECT_SOURCE_DIR}/src/dump.c)
 ltntstools_tool_test(test_pmt_input LIBS dvbpsi SOURCES ${PROJECT_SOURCE_DIR}/src/dump.c)
 ltntstools_tool_test(test_si_streammodel_input)
+ltntstools_tool_test(test_sei_unregistered_input)

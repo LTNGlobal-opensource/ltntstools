@@ -15,6 +15,7 @@
 #include "source-avio.h"
 #include "codecs.h"
 
+static int gRunning = 1;
 static int gVerbose = 0;
 static uint32_t goffset = 0;
 static int doT35 = 0;
@@ -153,6 +154,22 @@ static void *_avio_raw_callback(void *userContext, const uint8_t *pkts, int pack
 	return NULL;
 }
 
+static void *_avio_raw_callback_status(void *userContext, enum source_avio_status_e status)
+{
+	switch (status) {
+	case AVIO_STATUS_MEDIA_START:
+		printf("AVIO media starts\n");
+		break;
+	case AVIO_STATUS_MEDIA_END:
+		printf("AVIO media ends\n");
+		gRunning = 0;
+		break;
+	default:
+		fprintf(stderr, "unsupported avio state %d\n", status);
+	}
+	return NULL;
+}
+
 static void usage(const char *progname)
 {
 	printf("A tool to find SEI UNREGISTERED data patterns, or T35 Captions, or filler/padding SEI segments in H.264 streams.\n");
@@ -212,16 +229,18 @@ int sei_unregistered(int argc, char *argv[])
 
 	struct ltntstools_source_avio_callbacks_s cbs = { 0 };
 	cbs.raw = (ltntstools_source_avio_raw_callback)_avio_raw_callback;
+	cbs.status = (ltntstools_source_avio_raw_callback_status)_avio_raw_callback_status;
 
 	void *srcctx = NULL;
 	int ret = ltntstools_source_avio_alloc(&srcctx, NULL, &cbs, iname);
-	if (ret < 0) {
+	if (ret != 0) { /* A url that can't be opened returns 1, not a negative value. */
 		fprintf(stderr, "-i syntax error\n");
+		if (nalfinder)
+			h264_slice_counter_free(nalfinder);
 		return 1;
 	}
 
-	int ok = 1;
-	while (ok) {
+	while (gRunning) {
 		usleep(50 * 1000);
 	}
 	printf("Closing stream\n");

@@ -106,6 +106,7 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_pat_inspector: Exit with an error when the input can't be opened, instead of hanging. Fix a possible crash at startup.
   tstools_pmt_inspector: Exit with an error when the input can't be opened, and exit at the end of a file, instead of hanging.
   tstools_si_streammodel: Exit with an error when the input can't be opened, and exit at the end of a file, instead of hanging.
+  tstools_sei_unregistered: Exit with an error when the input can't be opened, and exit at the end of a file, instead of hanging. The -P report is now displayed.
 
 * Tue Dec 22 2026 Steven Toth <steven.toth@ltnglobal.com>
 - v1.52.0
