@@ -125,6 +125,7 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_tr101290_analyzer: Print the full usage when -i is missing.
   tstools_tr101290_analyzer: -v prints the summary of every event, and -v -v the packet details. Previously these needed one more -v each.
   libltntstools: Pad the microseconds of TR 101 290 event timestamps with zeros, not spaces.
+  libltntstools: Fix a crash when a TR 101 290 analyzer is freed right after it was allocated, eg. when the input can't be opened, and data races in it.
   libltntstools: Fix out of bounds reads in the TR 101 290 analyzer, which could crash tstools_tr101290_analyzer and tstools_nic_monitor.
   libltntstools: Add a clock analyzer and a linear trend framework, from tstools_clock_inspector.
   tstools_clock_inspector: Report the DTS gap, not the PTS gap, in DTS errors. No longer report a false gap error for the first PTS and DTS on each pid.
