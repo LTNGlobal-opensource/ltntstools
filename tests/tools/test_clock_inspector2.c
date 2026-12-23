@@ -3,6 +3,9 @@
  * Both complete tools are run on the same generated streams. The tools, and the parts of
  * libltntstools that measure time, are compiled into this test with a simulated clock and input
  * (see CMakeLists.txt), so every column has to match, including walltime, drift and trends.
+ *
+ * Only tstools_clock_inspector2 has the conformance checks. Their lines, !SPEC and +SPEC, are moved
+ * to spec.txt before comparing, and are checked separately.
  */
 #include "tool_test.h"
 
@@ -159,6 +162,8 @@ static void put_timestamp(uint8_t *p, int prefix, int64_t v)
 	p[4] = ((v & 0x7f) << 1) | 1;
 }
 
+static int signalDiscontinuity; /* Boolean, on the next packet with a PCR */
+
 /* Any packet. pusi: start a PES. Each clock can be NONE. pcr is in 90KHz ticks. */
 static void packet(int64_t us, uint16_t pid, int pusi, int64_t pts, int64_t dts, int64_t pcr)
 {
@@ -173,7 +178,8 @@ static void packet(int64_t us, uint16_t pid, int pusi, int64_t pts, int64_t dts,
 	if (pcr != NONE) {
 		pkt[3] |= 0x20;
 		p[0] = 7;
-		p[1] = 0x10;
+		p[1] = 0x10 | (signalDiscontinuity ? 0x80 : 0);
+		signalDiscontinuity = 0;
 		ltntstools_pcr_packTo(p + 2, 6, (pcr & (PTS_WRAP - 1)) * 300 + rnd(300));
 		p += 8;
 	}
@@ -259,6 +265,49 @@ static void generate(int64_t start, int frames, int flags)
 	reads[readCount - 1].bytes -= 88;
 }
 
+/* A clean stream, apart from one of each violation. See check_violations(). */
+static void generate_violations(void)
+{
+	int64_t clock = 1000 * 90000LL, us = 1700000000123456LL, previousDTS = 0;
+
+	seed = 1;
+	memset(cc, 0, sizeof(cc));
+	readCount = 0;
+
+	for (int f = 0; f < 200; f++) {
+		clock += 40 * MS;
+		us += 40000;
+
+		if (f == 110)
+			clock += 500 * MS;            /* PCR jump, which is also a PCR interval */
+		if (f == 170) {
+			clock = 5000 * 90000LL;       /* Legal */
+			signalDiscontinuity = 1;
+		}
+
+		int64_t dts = clock + 200 * MS;
+		int64_t pts = dts + (f % 3 == 0 ? 120 : f % 3 == 1 ? 0 : 40) * MS;
+		if (f == 50)
+			pts = dts - 40 * MS;          /* PTS before DTS */
+		if (f == 70)
+			dts = previousDTS;            /* Decode order */
+		previousDTS = dts;
+
+		if (f != 91)                          /* PCR interval, with f == 90 below */
+			packet(us, PCR_PID, 0, NONE, NONE, clock);
+
+		if (f >= 20 && f < 26) {
+			packet(us, VIDEO_PID, 0, NONE, NONE, NONE); /* Frame 19 is still arriving: late */
+		} else if (f < 130 || f >= 150) {     /* PTS interval */
+			packet(us, VIDEO_PID, 1, pts, pts == dts ? NONE : dts, NONE);
+			packet(us, VIDEO_PID, 0, NONE, NONE, NONE);
+		}
+		if (f != 90)
+			packet(us + 20000, PCR_PID, 0, NONE, NONE, clock + 20 * MS);
+		packet(us + 20000, AUDIO_PID, 1, clock + 150 * MS, NONE, NONE);
+	}
+}
+
 /* ---- Comparison ---- */
 
 typedef int (*tool_main)(int argc, char *argv[]);
@@ -314,6 +363,13 @@ static void compare(const char *stream, char **args, const char *expect)
 	run_in("old", clock_inspector, args);
 	run_in("new", clock_inspector2, args);
 
+	CHECK(system("grep '^[!+]SPEC' new/stdout.txt > spec.txt; grep -v '^[!+]SPEC' new/stdout.txt > stdout.tmp;"
+		"mv stdout.tmp new/stdout.txt") == 0);
+	for (int i = 0; args[i]; i++) {
+		if (strcmp(args[i], "-Z") == 0)
+			CHECK(!contains("spec.txt", "SPEC"));
+	}
+
 	int same = system("diff -r old new | head -20 >&2; diff -r old new >/dev/null") == 0;
 	int found = contains("new/stdout.txt", expect);
 	if (!same || !found) {
@@ -342,6 +398,41 @@ static void compare_all(const char *stream, char *pcrPID)
 	compare(stream, ARGS("-p", "-S", pcrPID, "-L", "-L", "-L", "-A", "100"), "linear trend: DTS 0x0100");
 	CHECK(count_files("new") >= 2 + 3); /* The output, and a CSV file for each trend */
 	compare(stream, ARGS("-p", "-t", "3"), "PTS #");
+}
+
+/* The conformance checks on the last stream that was compared. */
+static void check_spec(const char *text, int expected)
+{
+	if (contains("spec.txt", text) != expected) {
+		fprintf(stderr, "FAIL: spec.txt %s '%s'\n", expected ? "doesn't contain" : "contains", text);
+		failures++;
+	}
+}
+
+static void check_violations(void)
+{
+	compare("violations", ARGS("-p", "-S", "0x31"), "PTS #");
+	/* The generated PCRs have up to 11us of jitter. */
+	check_spec("pid 0x0031 PCR interval is 59.99", 1);
+	check_spec("pid 0x0031 PCR interval is 519.99", 1);
+	check_spec("pid 0x0031 PCR jumped by 519.99", 1);
+	check_spec("PTS #000000020 pid 0x0100 PES finished arriving ", 1);
+	check_spec(" ms after its PTS, a decoder would underflow", 1); /* Frame 19 has no DTS */
+	check_spec("pid 0x0100 PTS interval is 840.000 ms", 1);
+	check_spec("pid 0x0100 Decode time didn't increase, it changed by 0.000 ms", 1);
+	check_spec(" is before the DTS ", 1);
+	/* And nothing else */
+	check_spec("+SPEC pid: 0x0031 PCRs: 398 errors: interval 2, jump 1 (signalled clock changes: 1)", 1);
+	check_spec("+SPEC pid: 0x0100 PTSs: 174 errors: decode order 1, PTS before DTS 1, PTS interval 1\n", 1);
+	check_spec("errors: late 1 (lowest margin before decode: -", 1);
+	check_spec("+SPEC pid: 0x0101 PTSs: 200 errors: decode order 0, PTS before DTS 0, PTS interval 0\n", 1);
+
+	compare("violations", ARGS("-p", "-S", "0x31", "-Z"), "PTS #");
+
+	/* tstools_clock_inspector doesn't have -I */
+	run_in("limit", clock_inspector2, ARGS("-s", "-S", "0x31", "-I", "100"));
+	CHECK(contains("limit/stdout.txt", "errors: interval 1, jump 1"));
+	CHECK(!contains("limit/stdout.txt", "PCR interval is 59.99"));
 }
 
 static const struct
@@ -384,13 +475,25 @@ int main(int argc, char *argv[])
 		generate(streams[i].start, streams[i].frames, streams[i].flags);
 		compare_all(name, streams[i].pcrPID);
 
-		if (streams[i].flags & ERRORS) {
+		if (!(streams[i].flags & ERRORS)) {
+			compare(name, ARGS("-p", "-S", streams[i].pcrPID), "PTS #");
+			check_spec("!SPEC", 0);
+			check_spec("errors: late 0 (lowest margin before decode: ", 1);
+		} else {
+			compare(name, ARGS("-p", "-S", streams[i].pcrPID), "PTS #");
+			check_spec("PCR jumped by", 1);
+			check_spec("is before the DTS", 1);
 			compare(name, ARGS("-p", "-S", streams[i].pcrPID), "BEHIND the PCR");
 			compare(name, ARGS("-p", "-S", streams[i].pcrPID), "current 90KHz clock");
 			compare(name, ARGS("-p", "-S", streams[i].pcrPID), "!CC Error");
 			if (streams[i].flags & SHARED_PCR)
 				compare(name, ARGS("-p", "-S", streams[i].pcrPID), "measured in SCR ticks");
 		}
+	}
+	if (argc == 1 || strcmp(argv[1], "violations") == 0) {
+		ran++;
+		generate_violations();
+		check_violations();
 	}
 	CHECK(ran > 0);
 

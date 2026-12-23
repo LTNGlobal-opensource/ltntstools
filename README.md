@@ -6,7 +6,7 @@
     * bitrate_smoother: Take a bursty UDP stream in, output a smoother UDP stream.
     * caption_analyzer: Extract CEA608/708 captions and OP47/teletext subtitles, with dictionary checks, language detection and word counts.
     * clock_inspector: Analyze transport files, look for PTS/DTS/PCR abnormalities
-    * clock_inspector2: The same, using the clock analyzer in libltntstools. For comparison with clock_inspector
+    * clock_inspector2: The same, using the clock analyzer in libltntstools. For comparison with clock_inspector. Also checks the timing against ISO13818-1 and TR 101 290
     * demux_inspector: Test harness for demuxing a stream from a file, UDP socket or NIC.
     * ffmpeg_metadata: Report codecs, bitrates and stream metadata from TS or PCAP files.
 	* iat_tester: Tool to test network / kernel schedule streaming jitter performance.

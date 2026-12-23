@@ -5,6 +5,9 @@
  * The output is intended to be identical to tstools_clock_inspector, so that they can be compared.
  * Everything here is either reading the input, or printing what the analyzer measured.
  *
+ * The exception is the conformance checks, that only this tool has. Every line about them starts with
+ * !SPEC (a violation) or +SPEC (the totals, at the end). -Z removes them.
+ *
  * These parts are shared with tstools_clock_inspector. They only use the tool_context_s fields that
  * are set in this file:
  *  - processPacketStats(), pidReport()            clock_inspector_ts.c
@@ -17,11 +20,14 @@
 /* Not in clock_inspector_public.h */
 void ordered_clock_insert(struct xorg_list *list, struct ordered_clock_item_s *src);
 
+#define DEFAULT_PCR_INTERVAL_MS 40
+
 struct tool2_context_s
 {
 	struct tool_context_s *ctx; /* Options, and what the shared parts need */
 	void *analyzer;
 	uint64_t filepos;           /* Of the packet being processed */
+	struct ltntstools_clock_analyzer_config_s cfg;
 };
 
 static int g_running = 1;
@@ -46,7 +52,8 @@ static void *notification_callback(struct tool_context_s *ctx, enum ltntstools_n
 static void usage(const char *progname)
 {
 	printf("A tool to extract PCR/SCR PTS/DTS clocks from all pids in a MPEGTS file, or stream.\n");
-	printf("This is tstools_clock_inspector, using the libltntstools clock analyzer. The output is the same.\n");
+	printf("This is tstools_clock_inspector, using the libltntstools clock analyzer. The output is the same,\n");
+	printf("with additional checks against ISO13818-1 and TR 101 290, on lines that start with !SPEC and +SPEC.\n");
 	printf("Usage:\n");
 	printf("  -i <url> Eg: udp://227.1.20.45:4001?localaddr=192.168.20.45\n"
 		"           192.168.20.45 is the IP addr where we'll issue a IGMP join\n");
@@ -60,6 +67,7 @@ static void usage(const char *progname)
 	printf("  -S <0xpid> Use SCR on this pid. [def: 0x%04x]\n", DEFAULT_SCR_PID);
 	printf("  -p Dump PTS/DTS (use additional -p to show PES header on console)\n");
 	printf("  -D Max allowable PTS/DTS clock drift value in ms. [def: 700]\n");
+	printf("  -I Max allowable PCR interval in ms, for the !SPEC check. DVB uses 40, ISO13818-1 allows 100. [def: %d]\n", DEFAULT_PCR_INTERVAL_MS);
 	printf("  -R Reorder the PTS display output to be in ascending PTS order [def: disabled]\n");
 	printf("     In this case we'll calculate the PTS intervals reliably based on picture frame display order [def: disabled]\n");
 	printf("     This mode casuses all PES headers to be cached (growing memory usage over time), it's memory expensive.\n");
@@ -87,6 +95,89 @@ static const char *time_string(time_t t, char str[64])
 		strcpy(str, "?\n");
 	str[strcspn(str, "\n")] = 0;
 	return str;
+}
+
+/* ---- Conformance ---- */
+
+static void spec_pcr(struct tool2_context_s *t2, const struct ltntstools_clock_analyzer_event_s *event)
+{
+	const struct ltntstools_clock_analyzer_pcr_s *pcr = &event->pcr;
+	if (!pcr->violations || !t2->ctx->enableNonTimingConformantMessages)
+		return;
+
+	char str[64];
+	time_string(t2->ctx->current_stream_time, str);
+
+	if (pcr->violations & LTNTSTOOLS_CLOCK_ANALYZER_SPEC_PCR_INTERVAL) {
+		printf("!SPEC SCR #%09" PRIu64 " pid 0x%04x PCR interval is %.3f ms, the limit is %u ms @ %s\n",
+			pcr->count, event->pid, (double)pcr->stepTicks / 27000.0, t2->cfg.maxPCRIntervalMs, str);
+	}
+	if (pcr->violations & LTNTSTOOLS_CLOCK_ANALYZER_SPEC_PCR_JUMP) {
+		printf("!SPEC SCR #%09" PRIu64 " pid 0x%04x PCR jumped by %.3f ms without a discontinuity indicator @ %s\n",
+			pcr->count, event->pid, (double)pcr->stepTicks / 27000.0, str);
+	}
+}
+
+static void spec_pes(struct tool2_context_s *t2, const struct ltntstools_clock_analyzer_event_s *event)
+{
+	const struct ltntstools_clock_analyzer_timestamp_s *pts = &event->pes.pts, *dts = &event->pes.dts;
+	if (!pts->present || !t2->ctx->enableNonTimingConformantMessages)
+		return;
+
+	char str[64];
+	time_string(t2->ctx->current_stream_time, str);
+
+	/* Without a DTS, the PTS is also the decode time. */
+	const struct ltntstools_clock_analyzer_timestamp_s *decode = dts->present ? dts : pts;
+	if (decode->violations & LTNTSTOOLS_CLOCK_ANALYZER_SPEC_DTS_ORDER) {
+		printf("!SPEC %s #%09" PRIu64 " pid 0x%04x Decode time didn't increase, it changed by %.3f ms @ %s\n",
+			dts->present ? "DTS" : "PTS", pts->count, event->pid, (double)decode->decodeStepTicks / 90.0, str);
+	}
+	if (pts->violations & LTNTSTOOLS_CLOCK_ANALYZER_SPEC_PTS_BEFORE_DTS) {
+		printf("!SPEC PTS #%09" PRIu64 " pid 0x%04x PTS %" PRIi64 " is before the DTS %" PRIi64 " @ %s\n",
+			pts->count, event->pid, pts->ticks, dts->ticks, str);
+	}
+	if (pts->violations & LTNTSTOOLS_CLOCK_ANALYZER_SPEC_PTS_INTERVAL) {
+		printf("!SPEC PTS #%09" PRIu64 " pid 0x%04x PTS interval is %.3f ms, the limit is %u ms @ %s\n",
+			pts->count, event->pid, (double)pts->stepTicks / 90.0, t2->cfg.maxPTSIntervalMs, str);
+	}
+}
+
+static void spec_arrival(struct tool2_context_s *t2, const struct ltntstools_clock_analyzer_event_s *event)
+{
+	const struct ltntstools_clock_analyzer_arrival_s *a = &event->arrival;
+	if (!a->violations || !t2->ctx->enableNonTimingConformantMessages)
+		return;
+
+	char str[64];
+	printf("!SPEC PTS #%09" PRIu64 " pid 0x%04x PES finished arriving %s%.3f ms after its %s, a decoder would underflow @ %s\n",
+		a->count, event->pid,
+		a->approximate ? "at least " : "",
+		(double)-a->marginTicks / 27000.0,
+		a->hasDTS ? "DTS" : "PTS",
+		time_string(t2->ctx->current_stream_time, str));
+}
+
+static void spec_totals_print(struct tool2_context_s *t2)
+{
+	for (int i = 0; i < MAX_PIDS; i++) {
+		struct ltntstools_clock_analyzer_pid_s r;
+		if (ltntstools_clock_analyzer_query_pid(t2->analyzer, i, &r) < 0)
+			continue;
+
+		if (r.pcr.count) {
+			printf("+SPEC pid: 0x%04x PCRs: %" PRIu64 " errors: interval %" PRIu64 ", jump %" PRIu64 " (signalled clock changes: %" PRIu64 ")\n",
+				i, r.pcr.count, r.pcrIntervalCount, r.pcrJumpCount, r.discontinuityCount);
+		}
+		if (r.pts.count) {
+			printf("+SPEC pid: 0x%04x PTSs: %" PRIu64 " errors: decode order %" PRIu64 ", PTS before DTS %" PRIu64 ", PTS interval %" PRIu64 "\n",
+				i, r.pts.count, r.dtsOrderCount, r.ptsBeforeDTSCount, r.ptsIntervalCount);
+		}
+		if (r.arrivalCount) {
+			printf("+SPEC pid: 0x%04x Video PES arrivals: %" PRIu64 " errors: late %" PRIu64 " (lowest margin before decode: %.3f ms)\n",
+				i, r.arrivalCount, r.pesLateCount, (double)r.arrivalMarginMinTicks / 27000.0);
+		}
+	}
 }
 
 /* ---- PCR ---- */
@@ -316,9 +407,14 @@ static void analyzer_callback(void *userContext, const struct ltntstools_clock_a
 
 	if (event->type == LTNTSTOOLS_CLOCK_ANALYZER_EVENT_PCR) {
 		process_pcr(t2, event);
+		spec_pcr(t2, event);
 	} else
 	if (event->type == LTNTSTOOLS_CLOCK_ANALYZER_EVENT_PES) {
 		process_pes(t2, event);
+		spec_pes(t2, event);
+	} else
+	if (event->type == LTNTSTOOLS_CLOCK_ANALYZER_EVENT_ARRIVAL) {
+		spec_arrival(t2, event);
 	}
 }
 
@@ -454,6 +550,7 @@ int clock_inspector2(int argc, char *argv[])
 	int ch;
 	int progressReport = 0;
 	int stopSeconds = 0;
+	int maxPCRIntervalMs = DEFAULT_PCR_INTERVAL_MS;
 	int ret = 1;
 
 	struct tool2_context_s tool = { 0 }, *t2 = &tool;
@@ -479,7 +576,7 @@ int clock_inspector2(int argc, char *argv[])
 		return 1;
 	}
 
-	while ((ch = getopt(argc, argv, "?dhi:spt:vA:B:T:D:LPRS:YZW:")) != -1) {
+	while ((ch = getopt(argc, argv, "?dhi:spt:vA:B:T:D:I:LPRS:YZW:")) != -1) {
 		switch (ch) {
 		case 'A':
 			ctx->trendSize = atoi(optarg);
@@ -527,6 +624,14 @@ int clock_inspector2(int argc, char *argv[])
 		}
 		case 'D':
 			ctx->maxAllowablePTSDTSDrift = atoi(optarg);
+			break;
+		case 'I':
+			maxPCRIntervalMs = atoi(optarg);
+			if (maxPCRIntervalMs <= 0) {
+				usage(argv[0]);
+				fprintf(stderr, "-I invalid interval\n");
+				exit(1);
+			}
 			break;
 		case 'R':
 			ctx->order_asc_pts_output = 1;
@@ -582,15 +687,15 @@ int clock_inspector2(int argc, char *argv[])
 		exit(1);
 	}
 
-	struct ltntstools_clock_analyzer_config_s cfg;
-	ltntstools_clock_analyzer_config_init(&cfg);
-	cfg.pcrPID = ctx->scr_pid;
-	cfg.pcrOnly = ctx->doPESStatistics == 0;
-	cfg.maxGapMs = ctx->maxAllowablePTSDTSDrift;
-	cfg.trendSize = ctx->enableTrendReport ? ctx->trendSize : 0;
-	cfg.callback = analyzer_callback;
-	cfg.userContext = t2;
-	int err = ltntstools_clock_analyzer_alloc(&t2->analyzer, &cfg);
+	ltntstools_clock_analyzer_config_init(&t2->cfg);
+	t2->cfg.pcrPID = ctx->scr_pid;
+	t2->cfg.pcrOnly = ctx->doPESStatistics == 0;
+	t2->cfg.maxGapMs = ctx->maxAllowablePTSDTSDrift;
+	t2->cfg.maxPCRIntervalMs = maxPCRIntervalMs;
+	t2->cfg.trendSize = ctx->enableTrendReport ? ctx->trendSize : 0;
+	t2->cfg.callback = analyzer_callback;
+	t2->cfg.userContext = t2;
+	int err = ltntstools_clock_analyzer_alloc(&t2->analyzer, &t2->cfg);
 	if (err < 0) {
 		fprintf(stderr, "Unable to allocate the clock analyzer, error %d\n", err);
 		goto no_analyzer;
@@ -656,6 +761,9 @@ int clock_inspector2(int argc, char *argv[])
 
 	printf("\n");
 	pidReport(ctx);
+	if (ctx->enableNonTimingConformantMessages) {
+		spec_totals_print(t2);
+	}
 	if (ctx->enableTrendReport) {
 		trends_print(t2);
 	}

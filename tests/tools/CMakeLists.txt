@@ -71,7 +71,7 @@ target_compile_definitions(test_clock_inspector2 PRIVATE
   gettimeofday=fake_gettimeofday time=fake_time
   avio_open2=fake_avio_open2 avio_read=fake_avio_read avio_close=fake_avio_close)
 # One test for each stream, so that they can run in parallel (ctest -j).
-foreach(_stream clean clean-shared wrap wrap-shared errors errors-shared garbage garbage-shared)
+foreach(_stream clean clean-shared wrap wrap-shared errors errors-shared garbage garbage-shared violations)
   add_test(NAME test_clock_inspector2_${_stream} COMMAND test_clock_inspector2 ${_stream})
   set_tests_properties(test_clock_inspector2_${_stream} PROPERTIES TIMEOUT 60)
 endforeach()
