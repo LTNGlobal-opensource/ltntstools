@@ -57,12 +57,15 @@ struct tool_ctx_s
 
 	void *sm; /* StreamModel Context */
 	int smcomplete;
+	int reportedNoSCTE35;
 
 #define MODE_SOURCE_AVIO 0
 #define MODE_SOURCE_PCAP 1
 	int mode;
 
 	int isRTP;
+
+	uint16_t videoPid; /* From -V, else zero */
 
 #define MAX_PIDS 0x2000
 /* The largest section that ISO13818-1 allows */
@@ -204,7 +207,7 @@ static void usage(const char *progname)
 	printf("  -h Display command line help.\n");
 	printf("  -J 1 (pretty) | 1 (compressed) Output SCTE35 trigger in additional JSON format [def: 0].\n");
 	printf("  -P 0xnnnn PID containing the SCTE35 messages (Optional)\n");
-	printf("  -V 0xnnnn PID containing the video stream (Optional)\n");
+	printf("  -V 0xnnnn PID containing the video stream (Optional), used instead of any auto-detected video PID\n");
 	printf("  -F exact pcap filter. Eg 'host 227.1.20.80 && udp port 4001'\n");
 	printf("     DON'T PASS A FILTER WITH MPTS or something with multiple different streams - be very specific, one stream one program\n");
 	printf("\nExample:\n");
@@ -268,9 +271,12 @@ static void process_section(struct tool_ctx_s *ctx, struct input_pid_s *p, int c
 		if (t)
 			free(t);
 	} else {
-		/* Should never happen */
-		printf("No PE found on pid 0x%04x\n", relatedVideoPid);
-		dumpPids(ctx);
+		if (relatedVideoPid)
+			printf("No video timing, no pts seen yet on video pid 0x%04x (%d)\n\n", relatedVideoPid, relatedVideoPid);
+		else
+			printf("No video timing, the video pid isn't known (see -V)\n\n");
+		if (ctx->verbose >= 2)
+			dumpPids(ctx);
 	}
 
 	struct scte35_splice_info_section_s *s = scte35_splice_info_section_parse(dst, len);
@@ -295,6 +301,30 @@ static void process_section(struct tool_ctx_s *ctx, struct input_pid_s *p, int c
 		printf("SCTE35 trigger %d did not parse reliably, skipping.\n\n", ctx->pids[p->pid].SCTEMessageCount);
 		fflush(0);
 	}
+}
+
+/* Explain, once, why auto-detect found nothing. */
+static void report_no_scte35(struct tool_ctx_s *ctx, struct ltntstools_pat_s *pat)
+{
+	if (ctx->reportedNoSCTE35)
+		return;
+	ctx->reportedNoSCTE35 = 1;
+
+	printf("No SCTE35 pid found, still looking\n");
+
+	/* Without the descriptor, stream type 0x86 could be something else, so only suggest it. */
+	for (uint32_t i = 0; i < pat->program_count; i++) {
+		struct ltntstools_pmt_s *pmt = &pat->programs[i].pmt;
+		for (uint32_t j = 0; j < pmt->stream_count; j++) {
+			if (pmt->streams[j].stream_type == 0x86) {
+				printf("Program %5d, pid 0x%04x (%d) could be SCTE35, but the PMT has no CUEI descriptor. Try -P 0x%x\n",
+					pmt->program_number,
+					pmt->streams[j].elementary_PID, pmt->streams[j].elementary_PID,
+					pmt->streams[j].elementary_PID);
+			}
+		}
+	}
+	fflush(stdout);
 }
 
 static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char *buf, int byteCount)
@@ -342,6 +372,9 @@ static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char
 						/* Get the associated Video pid */
 						uint8_t estype;
 						uint16_t videopid;
+						if (ctx->videoPid) {
+							videopid = ctx->videoPid;
+						} else
 						if (ltntstools_pmt_query_video_pid(pmt, &videopid, &estype) < 0) {
 							printf("Found %s program %5d, scte35 pid 0x%04x (%d), no video pid\n",
 								ltntstools_streammodel_is_model_mpts(ctx->sm, pat) ? "MPTS" : "SPTS",
@@ -363,8 +396,21 @@ static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char
 
 				}
 
+				if (countPidsByPayloadType(ctx, PT_SCTE35) == 0)
+					report_no_scte35(ctx, pat);
+
 				//ltntstools_pat_dprintf(pat, STDOUT_FILENO);
 				ltntstools_pat_free(pat);
+			}
+
+			if (countPidsByPayloadType(ctx, PT_SCTE35) == 0) {
+				/* The service could gain a SCTE35 pid later. Start again with a new model. An
+				 * existing model waits up to 15 seconds before it looks for changes, and by
+				 * then we'd have finished reading most files.
+				 */
+				ltntstools_streammodel_free(ctx->sm);
+				ctx->sm = NULL;
+				ctx->smcomplete = 0;
 			}
 		}
 	}
@@ -539,6 +585,7 @@ int scte35_inspector(int argc, char *argv[])
 				exit(1);
 			}
 			setPidType(ctx, pid, PT_VIDEO);
+			ctx->videoPid = pid;
 			break;
 		default:
 			usage(argv[0]);
@@ -558,6 +605,12 @@ int scte35_inspector(int argc, char *argv[])
 		exit(1);
 	}
 
+	/* Associate -V with any -P. Auto-detected pids are associated when they're found. */
+	for (int i = 0; i < ctx->totalOrderedPids; i++) {
+		if (ctx->pidsOrdered[i]->payloadType == PT_SCTE35)
+			ctx->pidsOrdered[i]->videoPid = ctx->videoPid;
+	}
+
 	signal(SIGINT, signal_handler);
 
 	if (ctx->mode == MODE_SOURCE_AVIO) {
@@ -568,6 +621,9 @@ int scte35_inspector(int argc, char *argv[])
 		printf("Mode: PCAP\n");
 		ret = process_pcap_input(ctx);
 	}
+
+	if (ret == 0 && countPidsByPayloadType(ctx, PT_SCTE35) == 0)
+		printf("No SCTE35 pid was found\n");
 
 	for (int i = 0; i < MAX_PIDS; i++) {
 		if (ctx->pids[i].enabled == 0) {
