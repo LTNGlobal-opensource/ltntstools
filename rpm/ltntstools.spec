@@ -88,6 +88,7 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_scte35_inspector: Exit with an error when the input can't be opened, instead of hanging.
   tstools_scte35_inspector: Fix out of bounds reads on truncated packets in capture mode, and misaligned reads of rtp:// urls.
   tstools_scte35_inspector: Support capture from ethernet interfaces on MacOS, and report SCTE35 pids in services with no video.
+  tstools_scte35_inspector: Keep reporting after a message with a bad CRC, or one over 1024 bytes. Report every message when several arrive together.
   tstools_caption_analyzer: Exit with an error when the input can't be opened, instead of hanging.
   tstools_caption_analyzer: Fix out of bounds reads on truncated packets in capture mode, and misaligned reads of rtp:// urls.
   tstools_caption_analyzer: Support capture from ethernet interfaces on MacOS.

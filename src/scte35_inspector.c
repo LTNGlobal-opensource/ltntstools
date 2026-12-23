@@ -64,6 +64,8 @@ struct tool_ctx_s
 	int isRTP;
 
 #define MAX_PIDS 0x2000
+/* The largest section that ISO13818-1 allows */
+#define MAX_SECTION_BYTES 4096
 	struct input_pid_s pids[MAX_PIDS];
 
 	int totalOrderedPids;
@@ -201,6 +203,89 @@ static void usage(const char *progname)
 	printf("       ./tstools_scte35_inspector -i udp://227.1.20.80:4001                       -- auto-detect SCTE/video pids from socket/stream\n");
 }
 
+/* Collect the section that the extractor just completed, and report it. */
+static void process_section(struct tool_ctx_s *ctx, struct input_pid_s *p, int crcValid)
+{
+	/* Always collect it, even with a bad CRC. The extractor ignores everything that follows
+	 * until we do, and it refuses if the buffer is too small for the section.
+	 */
+	unsigned char dst[MAX_SECTION_BYTES];
+	int len = ltntstools_sectionextractor_query(ctx->pids[p->pid].se, &dst[0], sizeof(dst));
+	if (len <= 0)
+		return;
+
+	if (!crcValid) {
+		printf("<-- Trigger %d --------------------------------------------------->\n", ++ctx->pids[p->pid].SCTEMessageCount);
+		time_t now = time(0);
+		printf("SCTE35 message with invalid CRC (skipped), on pid 0x%04x (%d) @ %s",
+			ctx->pids[p->pid].pid,
+			ctx->pids[p->pid].pid,
+			ctime(&now));
+		return;
+	}
+
+	printf("<-- Trigger %d --------------------------------------------------->\n", ++ctx->pids[p->pid].SCTEMessageCount);
+
+	time_t now = time(0);
+	printf("SCTE35 message on pid 0x%04x (%d) @ %s",
+		ctx->pids[p->pid].pid,
+		ctx->pids[p->pid].pid,
+		ctime(&now));
+	if (ctx->verbose > 0) {
+		for (int i = 1; i <= len; i++) {
+			if (i == 1 || i % 16 == 1)
+				printf("\n  -> ");
+			printf("%02x ", dst[i - 1]);
+		}
+		printf("\n");
+		if (len % 16)
+			printf("\n");
+	}
+
+	uint16_t relatedVideoPid = ctx->pids[p->pid].videoPid;
+	if (ctx->pids[relatedVideoPid].pe && ctx->pids[relatedVideoPid].lastVideoPTS) {
+
+		char *t = NULL;
+		ltntstools_pts_to_ascii(&t, ctx->pids[relatedVideoPid].lastVideoPTS);
+
+		printf("Video pid 0x%04x (%d) last pts %" PRIi64 " [ %s ]\n\n",
+			ctx->pids[relatedVideoPid].pid,
+			ctx->pids[relatedVideoPid].pid,
+			ctx->pids[relatedVideoPid].lastVideoPTS,
+			t);
+
+		if (t)
+			free(t);
+	} else {
+		/* Should never happen */
+		printf("No PE found on pid 0x%04x\n", relatedVideoPid);
+		dumpPids(ctx);
+	}
+
+	struct scte35_splice_info_section_s *s = scte35_splice_info_section_parse(dst, len);
+	if (s) {
+		/* Dump struct to console */
+		if (ctx->pids[relatedVideoPid].pid && ctx->pids[relatedVideoPid].lastVideoPTS) {
+			s->user_current_video_pts = ctx->pids[relatedVideoPid].lastVideoPTS;
+		}
+
+		char *json;
+		uint16_t jsonByteCount;
+		if (ctx->outputJSON && scte35_create_json_message(s, &json, &jsonByteCount, ctx->outputJSON == 1 ? 0 : 1) == 0) {
+			printf("%s\n", json);
+			free(json);
+		}
+
+		scte35_splice_info_section_print(s);
+		scte35_splice_info_section_free(s);
+		printf("\n");
+		fflush(0);
+	} else {
+		printf("SCTE35 trigger %d did not parse reliably, skipping.\n\n", ctx->pids[p->pid].SCTEMessageCount);
+		fflush(0);
+	}
+}
+
 static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char *buf, int byteCount)
 {
 	if (ctx->verbose >= 2) {
@@ -310,87 +395,15 @@ static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char
 			ltntstools_pes_extractor_write(ctx->pids[p->pid].pe, &buf[0], byteCount / 188);
 		}
 
-		int secomplete = 0;
-		int crcValid = 0;
-		if (ctx->pids[p->pid].se) {
-			ltntstools_sectionextractor_write(ctx->pids[p->pid].se, &buf[0], byteCount / 188, &secomplete, &crcValid);
-		}
-
-		if (secomplete && crcValid == 0) { 
-				printf("<-- Trigger %d --------------------------------------------------->\n", ++ctx->pids[p->pid].SCTEMessageCount);
-				time_t now = time(0);
-				printf("SCTE35 message with invalid CRC (skipped), on pid 0x%04x (%d) @ %s",
-					ctx->pids[p->pid].pid,
-					ctx->pids[p->pid].pid,
-					ctime(&now));
-		} else
-		if (secomplete && crcValid) {
-			unsigned char dst[1024];
-			memset(dst, 0, sizeof(dst));
-			int len = ltntstools_sectionextractor_query(ctx->pids[p->pid].se, &dst[0], sizeof(dst));
-			if (len > 0) {
-
-				printf("<-- Trigger %d --------------------------------------------------->\n", ++ctx->pids[p->pid].SCTEMessageCount);
-
-				time_t now = time(0);
-				printf("SCTE35 message on pid 0x%04x (%d) @ %s",
-					ctx->pids[p->pid].pid,
-					ctx->pids[p->pid].pid,
-					ctime(&now));
-				if (ctx->verbose > 0) {
-					for (int i = 1; i <= len; i++) {
-						if (i == 1 || i % 16 == 1)
-							printf("\n  -> ");
-						printf("%02x ", dst[i - 1]);
-					}
-					printf("\n");
-					if (len % 16)
-						printf("\n");
-				}
-
-				uint16_t relatedVideoPid = ctx->pids[p->pid].videoPid;
-				if (ctx->pids[relatedVideoPid].pe && ctx->pids[relatedVideoPid].lastVideoPTS) {
-
-					char *t = NULL;
-					ltntstools_pts_to_ascii(&t, ctx->pids[relatedVideoPid].lastVideoPTS);
-
-					printf("Video pid 0x%04x (%d) last pts %" PRIi64 " [ %s ]\n\n",
-						ctx->pids[relatedVideoPid].pid,
-						ctx->pids[relatedVideoPid].pid,
-						ctx->pids[relatedVideoPid].lastVideoPTS,
-						t);
-
-					if (t)
-						free(t);
-				} else {
-					/* Should never happen */
-					printf("No PE found on pid 0x%04x\n", relatedVideoPid);
-					dumpPids(ctx);
-				}
-
-				struct scte35_splice_info_section_s *s = scte35_splice_info_section_parse(dst, len);
-				if (s) {
-					/* Dump struct to console */
-					if (ctx->pids[relatedVideoPid].pid && ctx->pids[relatedVideoPid].lastVideoPTS) {
-						s->user_current_video_pts = ctx->pids[relatedVideoPid].lastVideoPTS;
-					}
-
-					char *json;
-					uint16_t jsonByteCount;
-					if (ctx->outputJSON && scte35_create_json_message(s, &json, &jsonByteCount, ctx->outputJSON == 1 ? 0 : 1) == 0) {
-						printf("%s\n", json);
-						free(json);
-					}
-	
-					scte35_splice_info_section_print(s);
-					scte35_splice_info_section_free(s);
-					printf("\n");
-					fflush(0);
-				} else {
-					printf("SCTE35 trigger %d did not parse reliably, skipping.\n\n", ctx->pids[p->pid].SCTEMessageCount);
-					fflush(0);
-				}
-			}
+		/* One packet at a time. The extractor holds a single section, so any others that
+		 * complete before we've collected it are lost.
+		 */
+		for (int j = 0; ctx->pids[p->pid].se && j + 188 <= byteCount; j += 188) {
+			int secomplete = 0;
+			int crcValid = 0;
+			ltntstools_sectionextractor_write(ctx->pids[p->pid].se, buf + j, 1, &secomplete, &crcValid);
+			if (secomplete)
+				process_section(ctx, p, crcValid);
 		}
 	}
 
