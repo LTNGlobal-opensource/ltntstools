@@ -1,4 +1,3 @@
-#ifdef __linux__
 /*
  * Copyright (c) 2012 Stefano Sabatini
  *
@@ -54,13 +53,7 @@ static int video_dst_bufsize;
 
 static int video_stream_idx = -1, audio_stream_idx = -1;
 static AVFrame *frame = NULL;
-static AVPacket pkt;
-
-/* Enable or disable frame reference counting. You are not supposed to support
- * both paths in your application but pick the one most appropriate to your
- * needs. Look for the use of refcount in this example to see what are the
- * differences of API usage between them. */
-static int refcount = 0;
+static AVPacket *pkt = NULL;
 
 #define MAX_STREAMS 16
 struct stream_s
@@ -234,102 +227,79 @@ static int analyze_packet(struct stream_s *strm, int cached, AVPacket *pkt)
 	return 0;
 }
 
-static int decode_packet(struct stream_s *strm, int *got_frame, int cached)
+/* Handles one decoded frame. Returns 0 on success, else -1. */
+static int process_frame(AVCodecContext *dec_ctx)
 {
-    int ret = 0;
-    int decoded = pkt.size;
+    if (dec_ctx->codec_type != AVMEDIA_TYPE_VIDEO)
+        return 0;
 
-    *got_frame = 0;
-
-    ltntstools_throughput_write(&strm->bitrate_tp, pkt.data, pkt.size);
-    ltntstools_throughput_write_value(&strm->time_tp, pkt.duration);
-
-    if (pkt.stream_index == video_stream_idx) {
-        /* decode video frame */
-        ret = avcodec_decode_video2(video_dec_ctx, frame, got_frame, &pkt);
-        if (ret < 0) {
-            fprintf(stderr, "Error decoding video frame (%s)\n", av_err2str(ret));
-            return ret;
-        }
-
-        if (*got_frame) {
-
-            if (frame->width != width || frame->height != height ||
-                frame->format != pix_fmt) {
-                /* To handle this change, one could call av_image_alloc again and
-                 * decode the following frames into another rawvideo file. */
-                fprintf(stderr, "Error: Width, height and pixel format have to be "
-                        "constant in a rawvideo file, but the width, height or "
-                        "pixel format of the input video changed:\n"
-                        "old: width = %d, height = %d, format = %s\n"
-                        "new: width = %d, height = %d, format = %s\n",
-                        width, height, av_get_pix_fmt_name(pix_fmt),
-                        frame->width, frame->height,
-                        av_get_pix_fmt_name(frame->format));
-                return -1;
-            }
-
-#if 0
-            printf("video_frame%s n:%d coded_n:%d\n",
-                   cached ? "(cached)" : "",
-                   video_frame_count++, frame->coded_picture_number);
-#endif
-
-            //analyze_frame(frame, pkt.stream_index);
-
-            /* copy decoded frame to destination buffer:
-             * this is required since rawvideo expects non aligned data */
-            av_image_copy(video_dst_data, video_dst_linesize,
-                          (const uint8_t **)(frame->data), frame->linesize,
-                          pix_fmt, width, height);
-#if 0
-            /* write to rawvideo file */
-            fwrite(video_dst_data[0], 1, video_dst_bufsize, video_dst_file);
-#endif
-        }
-    } else if (pkt.stream_index == audio_stream_idx) {
-        /* decode audio frame */
-        ret = avcodec_decode_audio4(audio_dec_ctx, frame, got_frame, &pkt);
-        if (ret < 0) {
-            fprintf(stderr, "Error decoding audio frame (%s)\n", av_err2str(ret));
-            return ret;
-        }
-        /* Some audio decoders decode only part of the packet, and have to be
-         * called again with the remainder of the packet data.
-         * Sample: fate-suite/lossless-audio/luckynight-partial.shn
-         * Also, some decoders might over-read the packet. */
-        decoded = FFMIN(ret, pkt.size);
-
-        if (*got_frame) {
-#if 0
-            size_t unpadded_linesize = frame->nb_samples * av_get_bytes_per_sample(frame->format);
-            printf("audio_frame%s n:%d nb_samples:%d pts:%s\n",
-                   cached ? "(cached)" : "",
-                   audio_frame_count++, frame->nb_samples,
-                   av_ts2timestr(frame->pts, &audio_dec_ctx->time_base));
-#endif
-
-            //analyze_frame(frame, pkt.stream_index);
-#if 0
-            /* Write the raw audio data samples of the first plane. This works
-             * fine for packed formats (e.g. AV_SAMPLE_FMT_S16). However,
-             * most audio decoders output planar audio, which uses a separate
-             * plane of audio samples for each channel (e.g. AV_SAMPLE_FMT_S16P).
-             * In other words, this code will write only the first audio channel
-             * in these cases.
-             * You should use libswresample or libavfilter to convert the frame
-             * to packed data. */
-            fwrite(frame->extended_data[0], 1, unpadded_linesize, audio_dst_file);
-#endif
-        }
+    if (frame->width != width || frame->height != height ||
+        frame->format != pix_fmt) {
+        /* To handle this change, one could call av_image_alloc again and
+         * decode the following frames into another rawvideo file. */
+        fprintf(stderr, "Error: Width, height and pixel format have to be "
+                "constant in a rawvideo file, but the width, height or "
+                "pixel format of the input video changed:\n"
+                "old: width = %d, height = %d, format = %s\n"
+                "new: width = %d, height = %d, format = %s\n",
+                width, height, av_get_pix_fmt_name(pix_fmt),
+                frame->width, frame->height,
+                av_get_pix_fmt_name(frame->format));
+        return -1;
     }
 
-    /* If we use frame reference counting, we own the data and need
-     * to de-reference it when we don't use it anymore */
-    if (*got_frame && refcount)
-        av_frame_unref(frame);
+    /* copy decoded frame to destination buffer:
+     * this is required since rawvideo expects non aligned data */
+    av_image_copy(video_dst_data, video_dst_linesize,
+                  (const uint8_t **)(frame->data), frame->linesize,
+                  pix_fmt, width, height);
+    return 0;
+}
 
-    return decoded;
+/* Sends one packet to the decoder, then collects every frame it has ready.
+ * Pass a NULL packet once, at the end of the stream, to flush the decoder.
+ * Returns the number of frames decoded, which can be 0, else a negative AVERROR.
+ */
+static int decode_frames(AVCodecContext *dec_ctx, const AVPacket *packet)
+{
+    int count = 0;
+
+    int ret = avcodec_send_packet(dec_ctx, packet);
+    if (ret < 0) {
+        fprintf(stderr, "Error sending %s packet to the decoder (%s)\n",
+                av_get_media_type_string(dec_ctx->codec_type), av_err2str(ret));
+        return ret;
+    }
+
+    /* Always empty the decoder, even when a frame can't be used, else it
+     * won't accept the next packet.
+     */
+    while ((ret = avcodec_receive_frame(dec_ctx, frame)) >= 0) {
+        process_frame(dec_ctx);
+        av_frame_unref(frame);
+        count++;
+    }
+
+    /* The decoder needs another packet, or it has been fully flushed. */
+    if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF)
+        return count;
+
+    fprintf(stderr, "Error decoding %s frame (%s)\n",
+            av_get_media_type_string(dec_ctx->codec_type), av_err2str(ret));
+    return ret;
+}
+
+static int decode_packet(struct stream_s *strm)
+{
+    ltntstools_throughput_write(&strm->bitrate_tp, pkt->data, pkt->size);
+    ltntstools_throughput_write_value(&strm->time_tp, pkt->duration);
+
+    if (pkt->stream_index == video_stream_idx)
+        return decode_frames(video_dec_ctx, pkt);
+    if (pkt->stream_index == audio_stream_idx)
+        return decode_frames(audio_dec_ctx, pkt);
+
+    return 0;
 }
 
 static int open_codec_context(int *stream_idx,
@@ -338,7 +308,6 @@ static int open_codec_context(int *stream_idx,
     int ret, stream_index;
     AVStream *st;
     const AVCodec *dec = NULL;
-    AVDictionary *opts = NULL;
 
     ret = av_find_best_stream(fmt_ctx, type, -1, -1, NULL, 0);
     if (ret < 0) {
@@ -372,9 +341,8 @@ static int open_codec_context(int *stream_idx,
             return ret;
         }
 
-        /* Init the decoders, with or without reference counting */
-        av_dict_set(&opts, "refcounted_frames", refcount ? "1" : "0", 0);
-        if ((ret = avcodec_open2(*dec_ctx, dec, &opts)) < 0) {
+        /* Init the decoders */
+        if ((ret = avcodec_open2(*dec_ctx, dec, NULL)) < 0) {
             fprintf(stderr, "Failed to open %s codec\n",
                     av_get_media_type_string(type));
             return ret;
@@ -429,25 +397,18 @@ printf("%" PRIi64 " clkval\n", c.currentTime);
 	printf("%" PRIi64 " drift(ms)\n", ltntstools_clock_get_drift_ms(&c));
 	exit(0);
 #endif
-    int ret = 0, got_frame;
+    int ret = 0;
     avformat_network_init();
     streams_init();
 
-    if (argc != 4 && argc != 5) {
-        fprintf(stderr, "usage: %s [-refcount] input_file video_output_file audio_output_file\n"
+    if (argc != 4) {
+        fprintf(stderr, "usage: %s input_file video_output_file audio_output_file\n"
                 "API example program to show how to read frames from an input file.\n"
                 "This program reads frames from a file, decodes them, and writes decoded\n"
                 "video frames to a rawvideo file named video_output_file, and decoded\n"
-                "audio frames to a rawaudio file named audio_output_file.\n\n"
-                "If the -refcount option is specified, the program use the\n"
-                "reference counting frame system which allows keeping a copy of\n"
-                "the data for longer than one decode call.\n"
+                "audio frames to a rawaudio file named audio_output_file.\n"
                 "\n", argv[0]);
         exit(1);
-    }
-    if (argc == 5 && !strcmp(argv[1], "-refcount")) {
-        refcount = 1;
-        argv++;
     }
     src_filename = argv[1];
     video_dst_filename = argv[2];
@@ -514,10 +475,13 @@ printf("%" PRIi64 " clkval\n", c.currentTime);
         goto end;
     }
 
-    /* initialize packet, set data to NULL, let the demuxer fill it */
-    av_init_packet(&pkt);
-    pkt.data = NULL;
-    pkt.size = 0;
+    /* allocate an empty packet, let the demuxer fill it */
+    pkt = av_packet_alloc();
+    if (!pkt) {
+        fprintf(stderr, "Could not allocate packet\n");
+        ret = AVERROR(ENOMEM);
+        goto end;
+    }
 
     if (video_stream)
         printf("Demuxing video from file '%s' into '%s'\n", src_filename, video_dst_filename);
@@ -525,39 +489,32 @@ printf("%" PRIi64 " clkval\n", c.currentTime);
         printf("Demuxing audio from file '%s' into '%s'\n", src_filename, audio_dst_filename);
 
     /* read frames from the file */
-    while (av_read_frame(fmt_ctx, &pkt) >= 0) {
-        AVPacket orig_pkt = pkt;
-        do {
-            struct stream_s *strm = &g_streams[pkt.stream_index];
+    while (av_read_frame(fmt_ctx, pkt) >= 0) {
+        struct stream_s *strm = &g_streams[pkt->stream_index];
 
-            /* Allow 200 packets for each stream before we establish wall time, this removes
-             * the buffering that ffmpeg does and gives is something closer to actual walltime,
-             * else the buffering skews time by about 1500ms.
-             */
-            if(strm->pktCount++ == 200) {
-                ltntstools_clock_establish_wallclock(&strm->streamTimePTS, pkt.pts);
-                ltntstools_clock_establish_wallclock(&strm->streamTimeDTS, pkt.dts);
-            }
-            ltntstools_clock_set_ticks(&strm->streamTimePTS, pkt.pts);
-            ltntstools_clock_set_ticks(&strm->streamTimeDTS, pkt.dts);
+        /* Allow 200 packets for each stream before we establish wall time, this removes
+         * the buffering that ffmpeg does and gives is something closer to actual walltime,
+         * else the buffering skews time by about 1500ms.
+         */
+        if (strm->pktCount++ == 200) {
+            ltntstools_clock_establish_wallclock(&strm->streamTimePTS, pkt->pts);
+            ltntstools_clock_establish_wallclock(&strm->streamTimeDTS, pkt->dts);
+        }
+        ltntstools_clock_set_ticks(&strm->streamTimePTS, pkt->pts);
+        ltntstools_clock_set_ticks(&strm->streamTimeDTS, pkt->dts);
 
-            ret = analyze_packet(strm, 0, &pkt);
-            ret = decode_packet(strm, &got_frame, 0);
-            if (ret < 0)
-                break;
-            pkt.data += ret;
-            pkt.size -= ret;
-        } while (pkt.size > 0);
-        av_packet_unref(&orig_pkt);
+        analyze_packet(strm, 0, pkt);
+
+        /* Decode errors are reported, then we carry on with the next packet. */
+        decode_packet(strm);
+        av_packet_unref(pkt);
     }
 
     /* flush cached frames */
-    struct stream_s *strm = &g_streams[pkt.stream_index];
-    pkt.data = NULL;
-    pkt.size = 0;
-    do {
-        decode_packet(strm, &got_frame, 1);
-    } while (got_frame);
+    if (video_stream)
+        decode_frames(video_dec_ctx, NULL);
+    if (audio_stream)
+        decode_frames(audio_dec_ctx, NULL);
 
     printf("Demuxing succeeded.\n");
 
@@ -599,18 +556,10 @@ end:
         fclose(video_dst_file);
     if (audio_dst_file)
         fclose(audio_dst_file);
+    av_packet_free(&pkt);
     av_frame_free(&frame);
     av_free(video_dst_data[0]);
 
     return ret < 0;
 }
-#endif
 
-#ifdef __APPLE__
-#include <stdio.h>
-int rtmp_analyzer(int argc, char **argv)
-{
-	fprintf(stderr, "Unsupported\n");
-	return -1;
-}
-#endif
