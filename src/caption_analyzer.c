@@ -268,81 +268,22 @@ static void signal_handler(int signum)
 
 static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char *buf, int byteCount);
 
-#ifdef __APPLE__
-#define iphdr ip
-#endif
-
 static void *source_pcap_raw_cb(void *userContext, const struct pcap_pkthdr *hdr, const u_char *pkt)
 {
 	struct tool_ctx_s *ctx = (struct tool_ctx_s *)userContext;
 
-	if (hdr->len < sizeof(struct ether_header) + sizeof(struct iphdr) + sizeof(struct udphdr))
+	/* Only caplen bytes are present in pkt, whatever the packet's headers claim. */
+	struct pcap_udp_s u;
+	if (pcap_udp_parse(pkt, hdr->caplen, &u) < 0)
 		return NULL;
 
-#ifdef __APPLE__
-	{
-		/* MacOS doesn't give us an etherher, but a loophead 4 byte header instead */
-		struct iphdr *iphdr = (struct iphdr *)((u_char *)pkt + 4);
-		if (*(pkt + 4) != 0x45) /* Check this is a IP header version 4, 20 bytes long */
-			return NULL;
-#endif
-#ifdef __linux__
-	struct ether_header *ethhdr = (struct ether_header *)pkt;
-	if (ntohs(ethhdr->ether_type) == ETHERTYPE_IP) {
-		struct iphdr *iphdr = (struct iphdr *)((u_char *)ethhdr + sizeof(struct ether_header));
-#endif
+	if (ctx->verbose > 2)
+		pcap_udp_print(&u);
 
-#ifdef __APPLE__
-		if (iphdr->ip_p != IPPROTO_UDP)
-			return NULL;
-#endif
-#ifdef __linux__
-		if (iphdr->protocol != IPPROTO_UDP)
-			return NULL;
-#endif
+	if (u.payloadBytes < 188)
+		return NULL; /* No complete transport packets */
 
-		struct udphdr *udphdr = (struct udphdr *)((u_char *)iphdr + sizeof(struct iphdr));
-		uint8_t *ptr = (uint8_t *)((uint8_t *)udphdr + sizeof(struct udphdr));
-
-		if (ctx->verbose > 2) {
-			struct in_addr dstaddr, srcaddr;
-#ifdef __APPLE__
-			srcaddr.s_addr = iphdr->ip_src.s_addr;
-			dstaddr.s_addr = iphdr->ip_dst.s_addr;
-			char src[24], dst[24];
-			snprintf(src, sizeof(src), "%s:%d", inet_ntoa(srcaddr), ntohs(udphdr->uh_sport));
-			snprintf(dst, sizeof(dst), "%s:%d", inet_ntoa(dstaddr), ntohs(udphdr->uh_dport));
-
-			printf("%s -> %s : %4d : %02x %02x %02x %02x\n",
-				src, dst, ntohs(udphdr->uh_ulen), ptr[0], ptr[1], ptr[2], ptr[3]);
-#endif
-#ifdef __linux__
-			srcaddr.s_addr = iphdr->saddr;
-			dstaddr.s_addr = iphdr->daddr;
-			char src[24], dst[24];
-			snprintf(src, sizeof(src), "%s:%d", inet_ntoa(srcaddr), ntohs(udphdr->source));
-			snprintf(dst, sizeof(dst), "%s:%d", inet_ntoa(dstaddr), ntohs(udphdr->dest));
-
-			printf("%s -> %s : %4d : %02x %02x %02x %02x\n",
-				src, dst, ntohs(udphdr->len), ptr[0], ptr[1], ptr[2], ptr[3]);
-#endif
-		}
-
-#ifdef __linux__
-		int lengthPayloadBytes = ntohs(udphdr->len) - sizeof(struct udphdr);
-#endif
-#ifdef __APPLE__
-		int lengthPayloadBytes = ntohs(udphdr->uh_ulen) - sizeof(struct udphdr);
-#endif
-		
-		if ((lengthPayloadBytes > 12) && ((lengthPayloadBytes - 12) % 188 == 0)) {
-			/* It's RTP */
-			ptr += 12;
-			lengthPayloadBytes -= 12;
-		}
-
-		process_transport_buffer(ctx, ptr, lengthPayloadBytes);
-	}
+	process_transport_buffer(ctx, u.payload, u.payloadBytes);
 
 	return NULL;
 }
@@ -626,11 +567,8 @@ static void usage(const char *progname)
 
 static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char *buf, int byteCount)
 {
-	if (ctx->isRTP)
-		buf += 12;
-
 	if (ctx->verbose >= 2) {
-		for (int j = 0; j < byteCount; j += 188) {
+		for (int j = 0; j + 188 <= byteCount; j += 188) {
 			uint16_t pidnr = ltntstools_pid(buf + j);
 			if (ctx->pids[pidnr].payloadType != PT_UNKNOWN) {
 				printf("PID %04x : ", pidnr);
@@ -779,11 +717,12 @@ static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char
 	}
 }
 
-static void process_pcap_input(struct tool_ctx_s *ctx)
+/* Returns 0 once the user stops us, else -1 if the interface can't be opened. */
+static int process_pcap_input(struct tool_ctx_s *ctx)
 {
 	if (ltntstools_source_pcap_alloc(&ctx->src_pcap, ctx, &pcap_callbacks, ctx->iname, ctx->pcap_filter, (1024 * 1024 * 4)) < 0) {
 		fprintf(stderr, "Failed to open source_pcap interface, check permissions (sudo) or syntax.\n");
-		return;
+		return -1;
 	}
 
 	while (gRunning) {
@@ -792,6 +731,7 @@ static void process_pcap_input(struct tool_ctx_s *ctx)
 	}
 
 	ltntstools_source_pcap_free(ctx->src_pcap);
+	return 0;
 }
 
 static void *_avio_raw_callback(void *userContext, const uint8_t *pkts, int packetCount)
@@ -818,7 +758,8 @@ static void *_avio_raw_callback_status(void *userContext, enum source_avio_statu
 	return NULL;
 }
 
-static void process_avio_input(struct tool_ctx_s *ctx)
+/* Returns 0 once the input ends or the user stops us, else -1 if it can't be opened. */
+static int process_avio_input(struct tool_ctx_s *ctx)
 {
 	if (strcasestr(ctx->iname, "rtp://")) {
 		ctx->isRTP = 1;
@@ -830,9 +771,9 @@ static void process_avio_input(struct tool_ctx_s *ctx)
 
 	void *srcctx = NULL;
 	int ret = ltntstools_source_avio_alloc(&srcctx, ctx, &cbs, ctx->iname);
-	if (ret < 0) {
+	if (ret != 0) { /* A url that can't be opened returns 1, not a negative value. */
 		fprintf(stderr, "-i syntax error\n");
-		return;
+		return -1;
 	}
 
 	while (gRunning) {
@@ -841,6 +782,7 @@ static void process_avio_input(struct tool_ctx_s *ctx)
 	}
 
 	ltntstools_source_avio_free(srcctx);
+	return 0;
 }
 
 int caption_analyzer(int argc, char *argv[])
@@ -855,7 +797,7 @@ int caption_analyzer(int argc, char *argv[])
 	ctx->prom_ctx.inputPort = PROMETHEUS_EXPORTER_PORT;
 	ctx->prom_ctx.serverfd = -1;
 
-	int ch, pid;
+	int ch, pid, ret = 0;
 	while ((ch = getopt(argc, argv, "@:?hvi:F:P:V:S:")) != -1) {
 		switch (ch) {
 		case '?':
@@ -930,11 +872,11 @@ int caption_analyzer(int argc, char *argv[])
 	/* Main processing loop */
 	if (ctx->mode == MODE_SOURCE_AVIO) {
 		printf("Mode: AVIO\n");
-		process_avio_input(ctx);
+		ret = process_avio_input(ctx);
 	} else
 	if (ctx->mode == MODE_SOURCE_PCAP) {
 		printf("Mode: PCAP\n");
-		process_pcap_input(ctx);
+		ret = process_pcap_input(ctx);
 	}
 
 	caption_analyzer_metrics_free(&ctx->prom_ctx);
@@ -960,7 +902,7 @@ int caption_analyzer(int argc, char *argv[])
 
 	free(ctx);
 
-	return 0;
+	return ret < 0 ? 1 : 0;
 }
 
 

@@ -30,3 +30,4 @@ function(ltntstools_tool_test name)
 endfunction()
 
 ltntstools_tool_test(test_scte35_input LIBS klscte35)
+ltntstools_tool_test(test_caption_input LIBS zvbi SOURCES ${PROJECT_SOURCE_DIR}/src/langdict.c)

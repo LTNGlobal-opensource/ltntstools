@@ -19,6 +19,7 @@
 #include "ffmpeg-includes.h"
 #include "source-avio.h"
 #include "source-pcap.h"
+#include "pcap-udp.h"
 #include "codecs.h"
 
 #include "libzvbi.h"
