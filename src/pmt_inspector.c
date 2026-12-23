@@ -46,6 +46,22 @@ static void *_avio_raw_callback(void *userContext, const uint8_t *pkts, int pack
 	return NULL;
 }
 
+static void *_avio_raw_callback_status(void *userContext, enum source_avio_status_e status)
+{
+	switch (status) {
+	case AVIO_STATUS_MEDIA_START:
+		printf("AVIO media starts\n");
+		break;
+	case AVIO_STATUS_MEDIA_END:
+		printf("AVIO media ends\n");
+		gRunning = 0;
+		break;
+	default:
+		fprintf(stderr, "unsupported avio state %d\n", status);
+	}
+	return NULL;
+}
+
 static void usage(const char *progname)
 {
 	printf("A tool to display one or more PMT structures from a ISO13818 transport stream.\n");
@@ -102,6 +118,8 @@ int pmt_inspector(int argc, char *argv[])
 		exit(1);
 	}
 
+	int ret = 1;
+
 	gp_dvbpsi = dvbpsi_new(&tstools_message, DVBPSI_MSG_NONE);
 	if (gp_dvbpsi == NULL) {
 		goto out;
@@ -114,12 +132,13 @@ int pmt_inspector(int argc, char *argv[])
 
 	struct ltntstools_source_avio_callbacks_s cbs = { 0 };
 	cbs.raw = (ltntstools_source_avio_raw_callback)_avio_raw_callback;
+	cbs.status = (ltntstools_source_avio_raw_callback_status)_avio_raw_callback_status;
 
 	void *srcctx = NULL;
-	int ret = ltntstools_source_avio_alloc(&srcctx, NULL, &cbs, iname);
-	if (ret < 0) {
+	/* A url that can't be opened returns 1, not a negative value. */
+	if (ltntstools_source_avio_alloc(&srcctx, NULL, &cbs, iname) != 0) {
 		fprintf(stderr, "-i syntax error\n");
-		return 1;
+		goto out;
 	}
 
 	while (gRunning) {
@@ -127,13 +146,15 @@ int pmt_inspector(int argc, char *argv[])
 	}
 
 	ltntstools_source_avio_free(srcctx);
+	ret = 0;
 
 out:
 	if (gp_dvbpsi) {
-		dvbpsi_pmt_detach(gp_dvbpsi);
+		if (gp_dvbpsi->p_decoder)
+			dvbpsi_pmt_detach(gp_dvbpsi);
 		dvbpsi_delete(gp_dvbpsi);
 	}
 	free(iname);
 
-	return 0;
+	return ret;
 }
