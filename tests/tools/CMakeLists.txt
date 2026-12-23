@@ -41,3 +41,8 @@ ltntstools_tool_test(test_pmt_input LIBS dvbpsi SOURCES ${PROJECT_SOURCE_DIR}/sr
 ltntstools_tool_test(test_si_streammodel_input)
 ltntstools_tool_test(test_sei_unregistered_input)
 ltntstools_tool_test(test_pes_input SOURCES ${PROJECT_SOURCE_DIR}/src/timecode.c)
+ltntstools_tool_test(test_splicer_input LIBS avformat avcodec avutil SOURCES
+  ${PROJECT_SOURCE_DIR}/src/splicer-input.c
+  ${PROJECT_SOURCE_DIR}/src/splicer-input-pid.c
+  ${PROJECT_SOURCE_DIR}/src/splicer-output.c
+  ${PROJECT_SOURCE_DIR}/src/splicer-codecs.c)

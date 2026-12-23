@@ -48,7 +48,7 @@ static int openCount, freeCount;
 static int openFailOn;       /* Fail this open: 1 is the first. 0 is never. */
 static int openFailResult;   /* source-avio returns 1 when a url can't be opened */
 static int *toolRunning;     /* The tool's own running flag, cleared to stop a capture */
-static int openHandles[4];
+static int openHandles[32];
 
 /* Optional: feeds packets to the tool while its url is being opened. */
 static void (*openFeed)(struct ltntstools_source_avio_callbacks_s *callbacks, void *userContext);
@@ -97,9 +97,9 @@ void ltntstools_source_pcap_free(void *hdl)
 /* Runs the whole tool and returns its exit status. Killed if it hangs. */
 static UNUSED int run_tool(int (*tool)(int, char **), int *running, int failOn, int failResult, char **args)
 {
-	char *argv[16] = { "test" };
+	char *argv[64] = { "test" };
 	int argc = 1;
-	while (args[argc - 1] && argc < 15) {
+	while (args[argc - 1] && argc < 63) {
 		argv[argc] = args[argc - 1];
 		argc++;
 	}

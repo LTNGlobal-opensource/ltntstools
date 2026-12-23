@@ -252,9 +252,9 @@ struct input_stream_s *input_stream_alloc(struct tool_ctx_s *ctx, char *iname, i
 	stream->cbs.status = (ltntstools_source_avio_raw_callback_status)_avio_raw_callback_status;
 
 	int ret = ltntstools_source_avio_alloc(&stream->avio_ctx, stream, &stream->cbs, stream->iname);
-	if (ret < 0) {
+	if (ret != 0) { /* A url that can't be opened returns 1, not a negative value. */
 		fprintf(stderr, "-i syntax error\n");
-		free(stream);
+		input_stream_free(stream);
 		return NULL;
 	}
 
@@ -263,6 +263,9 @@ struct input_stream_s *input_stream_alloc(struct tool_ctx_s *ctx, char *iname, i
 
 int input_stream_pid_add(struct input_stream_s *stream, uint16_t pidnr, uint16_t outputPidNr, uint8_t streamId)
 {
+	if (stream->pidCount >= MAX_STREAM_PIDS)
+		return -1;
+
 	struct pid_s *pid = input_stream_pid_alloc(pidnr, streamId, outputPidNr, streamId == 0xe0 ? PID_VIDEO : PID_AUDIO);
 	pid->stream = stream;
 	stream->pids[ stream->pidCount++ ] = pid;

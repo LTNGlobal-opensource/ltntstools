@@ -541,8 +541,16 @@ int splicer_main(int argc, char *argv[])
 			exit(1);
 			break;
 		case 'i':
+			if (ctx->inputNr + 1 >= MAX_INPUT_STREAMS) {
+				fprintf(stderr, "Too many -i inputs, the maximum is %d\n", MAX_INPUT_STREAMS);
+				exit(1);
+			}
 			ctx->inputNr++;
 			ctx->input_streams[ctx->inputNr] = input_stream_alloc(ctx, optarg, ctx->inputNr);
+			if (ctx->input_streams[ctx->inputNr] == NULL) {
+				fprintf(stderr, "Unable to open input %s\n", optarg);
+				exit(1);
+			}
 			break;
 		case 'o':
 			ctx->outputStream = output_stream_alloc(ctx, optarg);
@@ -552,7 +560,15 @@ int splicer_main(int argc, char *argv[])
 				usage(argv[0]);
 				exit(1);
 			}
-			input_stream_pid_add(ctx->input_streams[ctx->inputNr], pid, pid, streamId);
+			if (ctx->inputNr < 0) {
+				usage(argv[0]);
+				fprintf(stderr, "-P must follow the -i it applies to\n");
+				exit(1);
+			}
+			if (input_stream_pid_add(ctx->input_streams[ctx->inputNr], pid, pid, streamId) < 0) {
+				fprintf(stderr, "Too many -P pids for one input, the maximum is %d\n", MAX_STREAM_PIDS);
+				exit(1);
+			}
 			break;
 		case 'R':
 			ctx->createTSRecordings = 1;
