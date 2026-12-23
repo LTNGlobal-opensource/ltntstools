@@ -50,3 +50,5 @@ ltntstools_tool_test(test_splicer_input LIBS avformat avcodec avutil SOURCES
   ${PROJECT_SOURCE_DIR}/src/splicer-output.c
   ${PROJECT_SOURCE_DIR}/src/splicer-codecs.c)
 ltntstools_tool_test(test_nic_monitor_capture LIBS avformat avcodec avutil)
+ltntstools_tool_test(test_clock_inspector_pes LIBS avformat avcodec avutil SOURCES
+  ${PROJECT_SOURCE_DIR}/src/kl-lineartrend.c)

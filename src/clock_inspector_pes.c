@@ -350,7 +350,8 @@ static ssize_t processPESHeader(uint8_t *buf, uint32_t lengthBytes, uint32_t pid
 				str);
 		}
 
-		if ((PTS_TICKS_TO_MS(p->pts_diff_ticks)) >= ctx->maxAllowablePTSDTSDrift) {
+		/* The first PTS has nothing to be compared with. */
+		if (p->pts_count > 1 && (PTS_TICKS_TO_MS(p->pts_diff_ticks)) >= ctx->maxAllowablePTSDTSDrift) {
 			char str[64];
 			ctime_r(&ctx->current_stream_time, str);
 			str[ strlen(str) - 1] = 0;
@@ -361,7 +362,7 @@ static ssize_t processPESHeader(uint8_t *buf, uint32_t lengthBytes, uint32_t pid
 				str);
 		}
 
-		if ((pts_scr_diff_ms) >= ctx->maxAllowablePTSDTSDrift) {
+		if (p->pts_count > 1 && (pts_scr_diff_ms) >= ctx->maxAllowablePTSDTSDrift) {
 			char str[64];
 			ctime_r(&ctx->current_stream_time, str);
 			str[ strlen(str) - 1] = 0;
@@ -476,18 +477,19 @@ static ssize_t processPESHeader(uint8_t *buf, uint32_t lengthBytes, uint32_t pid
 #endif
 		}
 
-		if ((PTS_TICKS_TO_MS(p->dts_diff_ticks)) >= ctx->maxAllowablePTSDTSDrift) {
+		/* The first DTS has nothing to be compared with. */
+		if (p->dts_count > 1 && (PTS_TICKS_TO_MS(p->dts_diff_ticks)) >= ctx->maxAllowablePTSDTSDrift) {
 			char str[64];
 			ctime_r(&ctx->current_stream_time, str);
 			str[ strlen(str) - 1] = 0;
 			printf("!DTS #%09" PRIi64 " Error. Difference between previous and current 90KHz clock >= +-%" PRIi64 "ms (is %" PRIi64 ") @ %s\n",
 				p->dts_count,
 				ctx->maxAllowablePTSDTSDrift,
-				PTS_TICKS_TO_MS(p->pts_diff_ticks),
+				PTS_TICKS_TO_MS(p->dts_diff_ticks),
 				str);
 		}
 
-		if ((dts_scr_diff_ms) >= ctx->maxAllowablePTSDTSDrift) {
+		if (p->dts_count > 1 && (dts_scr_diff_ms) >= ctx->maxAllowablePTSDTSDrift) {
 			char str[64];
 			ctime_r(&ctx->current_stream_time, str);
 			str[ strlen(str) - 1] = 0;
