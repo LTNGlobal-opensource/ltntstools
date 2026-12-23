@@ -49,6 +49,7 @@ struct tool_ctx_s
 	int   outputJSON;
 
 	void *src_pcap; /* Source-pcap context */
+	int captureFailed; /* Set by the capture thread */
 	char *iname;
 	char *pcap_filter;
 
@@ -159,9 +160,18 @@ static void *source_pcap_raw_cb(void *userContext, const struct pcap_pkthdr *hdr
 	return NULL;
 }
 
+static void source_pcap_error_cb(void *userContext)
+{
+	struct tool_ctx_s *ctx = (struct tool_ctx_s *)userContext;
+
+	__atomic_store_n(&ctx->captureFailed, 1, __ATOMIC_SEQ_CST);
+	signal_handler(0);
+}
+
 static struct ltntstools_source_pcap_callbacks_s pcap_callbacks = 
 {
     .raw = (ltntstools_source_pcap_raw_callback)source_pcap_raw_cb,
+    .error = source_pcap_error_cb,
 };
 
 static void *pe_callback(void *userContext, struct ltn_pes_packet_s *pes)
@@ -169,8 +179,9 @@ static void *pe_callback(void *userContext, struct ltn_pes_packet_s *pes)
 	struct input_pid_s *ptr = (struct input_pid_s *)userContext;
 	struct tool_ctx_s *ctx = ptr->ctx;
 
-	/* Cache the last video pts */
-	ptr->lastVideoPTS = pes->PTS;
+	/* Cache the last video pts. Not every PES has one, and then pes->PTS is zero. */
+	if (pes->PTS_DTS_flags & 2)
+		ptr->lastVideoPTS = pes->PTS;
 
 	if (ctx->verbose >= 2) {
 		ltn_pes_packet_dump(pes, "");
@@ -409,7 +420,7 @@ static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char
 
 }
 
-/* Returns 0 once the user stops us, else -1 if the interface can't be opened. */
+/* Returns 0 once the user stops us, else -1 if the interface can't be opened, or it fails. */
 static int process_pcap_input(struct tool_ctx_s *ctx)
 {
 	if (ltntstools_source_pcap_alloc(&ctx->src_pcap, ctx, &pcap_callbacks, ctx->iname, ctx->pcap_filter, (1024 * 1024 * 4)) < 0) {
@@ -422,7 +433,7 @@ static int process_pcap_input(struct tool_ctx_s *ctx)
 	}
 
 	ltntstools_source_pcap_free(ctx->src_pcap);
-	return 0;
+	return __atomic_load_n(&ctx->captureFailed, __ATOMIC_SEQ_CST) ? -1 : 0;
 }
 
 static void *_avio_raw_callback(void *userContext, const uint8_t *pkts, int packetCount)

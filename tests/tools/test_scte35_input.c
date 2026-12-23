@@ -181,6 +181,41 @@ static void test_large_messages(void)
 	free_ctx(ctx);
 }
 
+/* Feeds the start of a video PES, 1 packet, which also completes the one before it. */
+static void video_pes(struct tool_ctx_s *ctx, int cc, int64_t pts)
+{
+	uint8_t pkt[188] = { 0x47, 0x40, 0x31, 0x10 | (cc & 0x0f), 0, 0, 1, 0xe0, 0, 0, 0x80 };
+	if (pts >= 0) {
+		pkt[11] = 0x80; /* PTS only */
+		pkt[12] = 5;
+		pkt[13] = 0x21 | ((pts >> 29) & 0x0e);
+		pkt[14] = pts >> 22;
+		pkt[15] = 0x01 | ((pts >> 14) & 0xfe);
+		pkt[16] = pts >> 7;
+		pkt[17] = 0x01 | ((pts << 1) & 0xfe);
+	}
+	process_transport_buffer(ctx, pkt, sizeof(pkt));
+}
+
+/* A video PES without a PTS doesn't make us forget the last one. */
+static void test_video_without_pts(void)
+{
+	struct tool_ctx_s *ctx = new_scte35_ctx();
+	setPidType(ctx, 0x31, PT_VIDEO);
+
+	video_pes(ctx, 0, 90000);
+	video_pes(ctx, 1, 93000);
+	CHECK(ctx->pids[0x31].lastVideoPTS == 90000);
+	video_pes(ctx, 2, -1);
+	CHECK(ctx->pids[0x31].lastVideoPTS == 93000);
+	video_pes(ctx, 3, -1);
+	video_pes(ctx, 4, 99000);
+	CHECK(ctx->pids[0x31].lastVideoPTS == 93000);
+	video_pes(ctx, 5, -1);
+	CHECK(ctx->pids[0x31].lastVideoPTS == 99000);
+	free_ctx(ctx);
+}
+
 int main(void)
 {
 	char *url[] = { "-i", "test.ts", NULL };
@@ -190,6 +225,9 @@ int main(void)
 	CHECK(run_tool(scte35_inspector, &gRunning, 1, -1, url) == 1);
 	CHECK(run_tool(scte35_inspector, &gRunning, 0, 0, nic) == 0 && freeCount == 1);
 	CHECK(run_tool(scte35_inspector, &gRunning, 1, -1, nic) == 1);
+	captureFails = 1;
+	CHECK(run_tool(scte35_inspector, &gRunning, 0, 0, nic) == 1 && freeCount == 1);
+	captureFails = 0;
 
 	test_captures(feed);
 	test_rtp_url();
@@ -198,6 +236,7 @@ int main(void)
 	test_bad_crc();
 	test_many_in_one_buffer();
 	test_large_messages();
+	test_video_without_pts();
 
 	printf("%d failures\n", failures);
 	return failures ? 1 : 0;

@@ -22,9 +22,15 @@ extern "C" {
 
 typedef void (*ltntstools_source_pcap_raw_callback)(void *userContext, const struct pcap_pkthdr *hdr, const u_char *pkt, const struct pcap_stat *stats);
 
+/* The capture failed, and won't deliver anything else. The reason was already written to stderr.
+ * Called from the capture thread, so don't call ltntstools_source_pcap_free() here.
+ */
+typedef void (*ltntstools_source_pcap_error_callback)(void *userContext);
+
 struct ltntstools_source_pcap_callbacks_s
 {
     ltntstools_source_pcap_raw_callback raw;
+    ltntstools_source_pcap_error_callback error; /* Optional */
 };
 
 /**

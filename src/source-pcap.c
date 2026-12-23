@@ -74,6 +74,13 @@ static void *pcap_thread_func(void *p)
 	while (!ctx->threadTerminate) {
 
 		processed = pcap_dispatch(ctx->descr, -1, pcap_callback, (u_char *)ctx);
+		if (processed < 0) {
+			/* Typically the interface went away. Trying again would fail again, forever. */
+			fprintf(stderr, "Capture from %s failed: %s\n", ctx->ifname, pcap_geterr(ctx->descr));
+			if (ctx->callbacks.error)
+				ctx->callbacks.error(ctx->userContext);
+			break;
+		}
 		if (processed == 0) {
 			ctx->pcap_dispatch_miss++;
 			usleep(10 * 1000);

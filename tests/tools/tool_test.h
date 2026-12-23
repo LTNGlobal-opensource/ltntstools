@@ -47,6 +47,7 @@ static UNUSED void record(const uint8_t *pkts, int packetCount)
 static int openCount, freeCount;
 static int openFailOn;       /* Fail this open: 1 is the first. 0 is never. */
 static int openFailResult;   /* source-avio returns 1 when a url can't be opened */
+static int captureFails;     /* Open the capture, then have it fail. */
 static int *toolRunning;     /* The tool's own running flag, cleared to stop a capture */
 static int openHandles[32];
 
@@ -83,7 +84,9 @@ int ltntstools_source_pcap_alloc(void **hdl, void *userContext,
 		return -1;
 
 	*hdl = &openHandles[openCount];
-	if (toolRunning)
+	if (captureFails && callbacks->error)
+		callbacks->error(userContext); /* The tool has to stop itself */
+	else if (toolRunning)
 		*toolRunning = 0;
 	return 0;
 }
