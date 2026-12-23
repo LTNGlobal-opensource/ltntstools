@@ -40,3 +40,4 @@ ltntstools_tool_test(test_pat_input LIBS dvbpsi SOURCES ${PROJECT_SOURCE_DIR}/sr
 ltntstools_tool_test(test_pmt_input LIBS dvbpsi SOURCES ${PROJECT_SOURCE_DIR}/src/dump.c)
 ltntstools_tool_test(test_si_streammodel_input)
 ltntstools_tool_test(test_sei_unregistered_input)
+ltntstools_tool_test(test_pes_input SOURCES ${PROJECT_SOURCE_DIR}/src/timecode.c)

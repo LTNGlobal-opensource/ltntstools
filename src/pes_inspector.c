@@ -1380,7 +1380,7 @@ int pes_inspector(int argc, char *argv[])
 
 	void *srcctx = NULL;
 	int ret = ltntstools_source_avio_alloc(&srcctx, ctx, &cbs, iname);
-	if (ret < 0) {
+	if (ret != 0) { /* A url that can't be opened returns 1, not a negative value. */
 		fprintf(stderr, "-i syntax error\n");
 		ltntstools_pes_extractor_free(ctx->pe);
 		if (ctx->vbv) {
