@@ -1,0 +1,32 @@
+# Checks how the inspector tools handle their input: inputs that can't be opened, and
+# truncated or malformed packets in capture mode. See tool_test.h.
+
+find_package(Threads REQUIRED)
+find_path(PCAP_INCLUDE_DIR pcap.h)
+
+# ltntstools_tool_test(<name> [LIBS <deps library>...] [SOURCES <file>...])
+function(ltntstools_tool_test name)
+  cmake_parse_arguments(ARG "" "" "LIBS;SOURCES" ${ARGN})
+
+  add_executable(${name} ${name}.c ${ARG_SOURCES})
+  target_compile_definitions(${name} PRIVATE _GNU_SOURCE)
+  target_compile_options(${name} PRIVATE -Wall)
+  target_include_directories(${name} PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src
+    ${LTNTSTOOLS_DEPS_PREFIX}/include ${PCAP_INCLUDE_DIR})
+
+  foreach(_lib ltntstools ${ARG_LIBS})
+    find_library(TEST_TOOLS_${_lib} ${_lib}
+      PATHS ${LTNTSTOOLS_DEPS_PREFIX}/lib NO_DEFAULT_PATH)
+    if(NOT TEST_TOOLS_${_lib})
+      message(FATAL_ERROR "${_lib} not found in ${LTNTSTOOLS_DEPS_PREFIX}/lib")
+    endif()
+    target_link_libraries(${name} PRIVATE ${TEST_TOOLS_${_lib}})
+  endforeach()
+  target_link_libraries(${name} PRIVATE Threads::Threads)
+
+  add_test(NAME ${name} COMMAND ${name})
+  set_tests_properties(${name} PROPERTIES TIMEOUT 60)
+endfunction()
+
+ltntstools_tool_test(test_scte35_input LIBS klscte35)

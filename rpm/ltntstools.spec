@@ -85,6 +85,9 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_smpte2038_inspector: Auto-detect the SMPTE2038 pid in services that have no video.
   tstools_smpte2038_inspector: Support capture from ethernet interfaces on MacOS, not just loopback.
   all: Tools reading files or urls no longer see duplicate packets, or false packet loss, when the last read is short.
+  tstools_scte35_inspector: Exit with an error when the input can't be opened, instead of hanging.
+  tstools_scte35_inspector: Fix out of bounds reads on truncated packets in capture mode, and misaligned reads of rtp:// urls.
+  tstools_scte35_inspector: Support capture from ethernet interfaces on MacOS, and report SCTE35 pids in services with no video.
 
 * Tue Dec 22 2026 Steven Toth <steven.toth@ltnglobal.com>
 - v1.52.0
