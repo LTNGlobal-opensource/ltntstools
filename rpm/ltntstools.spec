@@ -115,6 +115,7 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_nic_monitor: Support capture from ethernet interfaces on MacOS, not just loopback. Files and SRT urls now work on MacOS too.
   tstools_smpte2038_inspector: Exit with an error when a network interface can't be opened.
   libltntstools: Fix a heap overflow and an out of bounds read on malformed sections, and lost SCTE35 sections larger than 366 bytes.
+  libltntstools: Don't lose the SCTE35 messages that follow one whose last packets were lost.
   libltntstools: Improve robustness of clock wrap handling, and fix the SEI payload type read from HEVC streams.
   build: Rebuild libltntstools automatically when its submodule changes.
 
