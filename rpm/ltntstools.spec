@@ -91,6 +91,9 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_caption_analyzer: Exit with an error when the input can't be opened, instead of hanging.
   tstools_caption_analyzer: Fix out of bounds reads on truncated packets in capture mode, and misaligned reads of rtp:// urls.
   tstools_caption_analyzer: Support capture from ethernet interfaces on MacOS.
+  tstools_demux_inspector: Exit with an error when the input can't be opened, instead of hanging.
+  tstools_demux_inspector: Fix out of bounds reads on truncated packets in capture mode, and misaligned reads of rtp:// urls.
+  tstools_demux_inspector: Support capture from ethernet interfaces on MacOS.
 
 * Tue Dec 22 2026 Steven Toth <steven.toth@ltnglobal.com>
 - v1.52.0
