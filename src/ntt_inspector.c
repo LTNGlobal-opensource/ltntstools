@@ -17,6 +17,8 @@
 #include "libntt/ntt.h"
 
 #include "ffmpeg-includes.h"
+#include "source-pcap.h"
+#include "pcap-udp.h"
 
 struct tool_ctx_s
 {
@@ -46,74 +48,22 @@ struct tool_ctx_s
 
 static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char *buf, int byteCount);
 
-#ifdef __APPLE__
-#define iphdr ip
-#endif
-
 static void *source_pcap_raw_cb(void *userContext, const struct pcap_pkthdr *hdr, const u_char *pkt)
 {
 	struct tool_ctx_s *ctx = (struct tool_ctx_s *)userContext;
 
-	if (hdr->len < sizeof(struct ether_header) + sizeof(struct iphdr) + sizeof(struct udphdr))
+	/* Only caplen bytes are present in pkt, whatever the packet's headers claim. */
+	struct pcap_udp_s u;
+	if (pcap_udp_parse(pkt, hdr->caplen, &u) < 0)
 		return NULL;
 
-#ifdef __APPLE__
-	{
-		/* MacOS doesn't give us an etherher, but a loophead 4 byte header instead */
-		struct iphdr *iphdr = (struct iphdr *)((u_char *)pkt + 4);
-		if (*(pkt + 4) != 0x45) /* Check this is a IP header version 4, 20 bytes long */
-			return;
-#endif
-#ifdef __linux__
-	struct ether_header *ethhdr = (struct ether_header *)pkt;
-	if (ntohs(ethhdr->ether_type) == ETHERTYPE_IP) {
-		struct iphdr *iphdr = (struct iphdr *)((u_char *)ethhdr + sizeof(struct ether_header));
-#endif
+	if (ctx->verbose > 2)
+		pcap_udp_print(&u);
 
-#ifdef __APPLE__
-		if (iphdr->ip_p != IPPROTO_UDP)
-			return NULL;
-#endif
-#ifdef __linux__
-		if (iphdr->protocol != IPPROTO_UDP)
-			return NULL;
-#endif
+	if (u.payloadBytes < 188)
+		return NULL; /* No complete transport packets */
 
-		struct udphdr *udphdr = (struct udphdr *)((u_char *)iphdr + sizeof(struct iphdr));
-		uint8_t *ptr = (uint8_t *)((uint8_t *)udphdr + sizeof(struct udphdr));
-
-		if (ctx->verbose > 2) {
-			struct in_addr dstaddr, srcaddr;
-#ifdef __APPLE__
-			srcaddr.s_addr = iphdr->ip_src.s_addr;
-			dstaddr.s_addr = iphdr->ip_dst.s_addr;
-#endif
-#ifdef __linux__
-			srcaddr.s_addr = iphdr->saddr;
-			dstaddr.s_addr = iphdr->daddr;
-#endif
-
-			char src[24], dst[24];
-			snprintf(src, sizeof(src), "%s:%d", inet_ntoa(srcaddr), ntohs(udphdr->source));
-			snprintf(dst, sizeof(dst), "%s:%d", inet_ntoa(dstaddr), ntohs(udphdr->dest));
-
-			printf("%s -> %s : %4d : %02x %02x %02x %02x\n",
-				
-				src, dst,
-				ntohs(udphdr->len),
-				ptr[0], ptr[1], ptr[2], ptr[3]);
-		}
-
-		int lengthPayloadBytes = ntohs(udphdr->len) - sizeof(struct udphdr);
-		
-		if ((lengthPayloadBytes > 12) && ((lengthPayloadBytes - 12) % 188 == 0)) {
-			/* It's RTP */
-			ptr += 12;
-			lengthPayloadBytes -= 12;
-		}
-
-		process_transport_buffer(ctx, ptr, lengthPayloadBytes);
-	}
+	process_transport_buffer(ctx, u.payload, u.payloadBytes);
 
 	return NULL;
 }
@@ -260,7 +210,7 @@ static void usage(const char *progname)
 static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char *buf, int byteCount)
 {
 	if (ctx->verbose >= 2) {
-		for (int j = 0; j < byteCount; j += 188) {
+		for (int j = 0; j + 188 <= byteCount; j += 188) {
 			uint16_t pidnr = ltntstools_pid(buf + j);
 			if (pidnr == ctx->smpte2038PID) {
 				for (int i = 0; i < 188; i++)
@@ -294,15 +244,17 @@ static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char
 				uint16_t smpte2038pid = 0;
 				while (ltntstools_pat_enum_services_smpte2038(pat, &e, &pmt, &smpte2038pid) == 0) {
 
+					printf("DEBUG: Found program %5d, smpte2038 pid 0x%04x, ",
+						pmt->program_number,
+						smpte2038pid);
+
+					/* The video pid is only informational, a service may not have one. */
 					uint8_t estype;
 					uint16_t videopid;
 					if (ltntstools_pmt_query_video_pid(pmt, &videopid, &estype) < 0)
-						continue;
-
-					printf("DEBUG: Found program %5d, smpte2038 pid 0x%04x, video pid 0x%04x\n",
-						pmt->program_number,
-						smpte2038pid,
-						videopid);
+						printf("no video pid\n");
+					else
+						printf("video pid 0x%04x\n", videopid);
 
 					ctx->smpte2038PID = smpte2038pid;
 					break; /* TODO: We only support ehf first SCTE35 pid (SPTS) */
@@ -342,11 +294,12 @@ static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char
 	}
 }
 
-static void process_pcap_input(struct tool_ctx_s *ctx)
+/* Runs until the tool is killed. Returns -1 if the interface can't be opened. */
+static int process_pcap_input(struct tool_ctx_s *ctx)
 {
 	if (ltntstools_source_pcap_alloc(&ctx->src_pcap, ctx, &pcap_callbacks, ctx->iname, ctx->pcap_filter, (1024 * 1024 * 4)) < 0) {
 		fprintf(stderr, "Failed to open source_pcap interface, check permissions (sudo) or syntax.\n");
-		return;
+		return -1;
 	}
 
 	int ok = 1;
@@ -366,9 +319,11 @@ static void process_pcap_input(struct tool_ctx_s *ctx)
 	}
 
 	ltntstools_source_pcap_free(ctx->src_pcap);
+	return 0;
 }
 
-static void process_avio_input(struct tool_ctx_s *ctx)
+/* Returns 0 once the input ends, else -1 if it can't be opened. */
+static int process_avio_input(struct tool_ctx_s *ctx)
 {
 	avformat_network_init();
 	AVIOContext *puc;
@@ -378,7 +333,7 @@ static void process_avio_input(struct tool_ctx_s *ctx)
 	int ret = avio_open2(&puc, ctx->iname, AVIO_FLAG_READ | AVIO_FLAG_NONBLOCK | AVIO_FLAG_DIRECT, NULL, NULL);
 	if (ret < 0) {
 		fprintf(stderr, "-i syntax error\n");
-		return;
+		return -1;
 	}
 
 	uint8_t buf[7 * 188];
@@ -413,6 +368,7 @@ static void process_avio_input(struct tool_ctx_s *ctx)
             fflush(stdout);
             free(json_stats);
         }
+	return 0;
 }
 
 static void tissot_log_cb(void *p, int level, const char *fmt, ...)
@@ -457,7 +413,7 @@ int ntt_inspector(int argc, char *argv[])
 	ctx->vanchdl->verbose = 0;
 	ctx->vanchdl->callbacks = &vanc_callbacks;
 
-	int ch;
+	int ch, ret = 0;
 
 	while ((ch = getopt(argc, argv, "?hvti:F:P:")) != -1) {
 		switch (ch) {
@@ -505,11 +461,11 @@ int ntt_inspector(int argc, char *argv[])
 
 	if (ctx->mode == MODE_SOURCE_AVIO) {
 		printf("Mode: AVIO\n");
-		process_avio_input(ctx);
+		ret = process_avio_input(ctx);
 	} else
 	if (ctx->mode == MODE_SOURCE_PCAP) {
 		printf("Mode: PCAP\n");
-		process_pcap_input(ctx);
+		ret = process_pcap_input(ctx);
 	}
 
 	if (ctx->pe) {
@@ -523,7 +479,7 @@ int ntt_inspector(int argc, char *argv[])
 	tissot_free(ctx->tissot_ctx);
 	klvanc_context_destroy(ctx->vanchdl);
 
-	return 0;
+	return ret < 0 ? 1 : 0;
 }
 
 

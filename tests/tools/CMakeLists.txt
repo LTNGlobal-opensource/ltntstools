@@ -34,3 +34,5 @@ ltntstools_tool_test(test_caption_input LIBS zvbi SOURCES ${PROJECT_SOURCE_DIR}/
 ltntstools_tool_test(test_demux_input)
 ltntstools_tool_test(test_tr101290_input)
 ltntstools_tool_test(test_sei_latency_input)
+ltntstools_tool_test(test_ntt_input LIBS klvanc avformat avcodec avutil)
+target_include_directories(test_ntt_input BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fake)
