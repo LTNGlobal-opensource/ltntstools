@@ -29,6 +29,8 @@ function(ltntstools_tool_test name)
   set_tests_properties(${name} PROPERTIES TIMEOUT 60)
 endfunction()
 
+ltntstools_tool_test(test_pcap_udp)
+ltntstools_tool_test(test_smpte2038_input LIBS klvanc)
 ltntstools_tool_test(test_scte35_input LIBS klscte35)
 ltntstools_tool_test(test_caption_input LIBS zvbi SOURCES ${PROJECT_SOURCE_DIR}/src/langdict.c)
 ltntstools_tool_test(test_demux_input)

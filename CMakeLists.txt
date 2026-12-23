@@ -26,7 +26,6 @@ include("${_deps_config}")
 enable_testing()
 add_subdirectory(tests/rest)
 add_subdirectory(tests/rtmp)
-add_subdirectory(tests/smpte2038)
 add_subdirectory(tests/avio)
 add_subdirectory(tests/tools)
 

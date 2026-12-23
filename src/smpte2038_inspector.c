@@ -18,6 +18,7 @@
 #include "ffmpeg-includes.h"
 #include "source-avio.h"
 #include "source-pcap.h"
+#include "pcap-udp.h"
 
 char *strcasestr(const char *haystack, const char *needle);
 
@@ -52,85 +53,22 @@ static void signal_handler(int signum)
 
 static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char *buf, int byteCount);
 
-#define ETHERNET_HEADER_BYTES 14
-#define LOOPBACK_HEADER_BYTES 4
-#define IP_HEADER_BYTES 20
-#define UDP_HEADER_BYTES 8
-
-/* Finds the IP header of a captured IPv4/UDP packet. Network interfaces give us an
- * ethernet header first. On MacOS, loopback gives us a 4 byte 02 00 00 00 header instead.
- * They can't be confused: byte 13 is 0x00 for ethernet, and 0x11 (UDP) for loopback.
- * Returns the offset of the IP header, with complete IP and UDP headers present,
- * else -1 when the packet isn't something we can use.
- */
-static int find_ip_header(const uint8_t *pkt, int capturedBytes)
-{
-	static const uint8_t loopback[LOOPBACK_HEADER_BYTES] = { 0x02, 0x00, 0x00, 0x00 };
-	int offset = -1;
-
-	if (capturedBytes >= ETHERNET_HEADER_BYTES && pkt[12] == 0x08 && pkt[13] == 0x00)
-		offset = ETHERNET_HEADER_BYTES;
-	else
-	if (capturedBytes >= LOOPBACK_HEADER_BYTES && memcmp(pkt, loopback, sizeof(loopback)) == 0)
-		offset = LOOPBACK_HEADER_BYTES;
-
-	if (offset < 0 || capturedBytes < offset + IP_HEADER_BYTES + UDP_HEADER_BYTES)
-		return -1;
-
-	if (pkt[offset] != 0x45) /* Check this is a IP header version 4, 20 bytes long */
-		return -1;
-	if (pkt[offset + 9] != IPPROTO_UDP)
-		return -1;
-
-	return offset;
-}
-
 static void *source_pcap_raw_cb(void *userContext, const struct pcap_pkthdr *hdr, const u_char *pkt)
 {
 	struct tool_ctx_s *ctx = (struct tool_ctx_s *)userContext;
 
-	/* Only caplen bytes are present in pkt. The packet's own length on the wire (len),
-	 * and the lengths in its headers, can be larger, so never trust them for reads.
-	 */
-	int offset = find_ip_header(pkt, hdr->caplen);
-	if (offset < 0)
+	/* Only caplen bytes are present in pkt, whatever the packet's headers claim. */
+	struct pcap_udp_s u;
+	if (pcap_udp_parse(pkt, hdr->caplen, &u) < 0)
 		return NULL;
 
-	const uint8_t *ip = pkt + offset;
-	const uint8_t *udp = ip + IP_HEADER_BYTES;
-	const uint8_t *ptr = udp + UDP_HEADER_BYTES;
-	int capturedPayloadBytes = (int)hdr->caplen - (int)(ptr - pkt);
+	if (ctx->verbose > 2)
+		pcap_udp_print(&u);
 
-	int udpLength = (udp[4] << 8) | udp[5];
-	int lengthPayloadBytes = udpLength - UDP_HEADER_BYTES;
-	if (lengthPayloadBytes < 0)
-		return NULL; /* Malformed */
-
-	/* Decide this from the full length, before any truncated payload is trimmed. */
-	int isRTP = (lengthPayloadBytes > 12) && ((lengthPayloadBytes - 12) % 188 == 0);
-
-	if (lengthPayloadBytes > capturedPayloadBytes)
-		lengthPayloadBytes = capturedPayloadBytes;
-
-	if (ctx->verbose > 2) {
-		printf("%d.%d.%d.%d:%d -> %d.%d.%d.%d:%d : %4d :",
-			ip[12], ip[13], ip[14], ip[15], (udp[0] << 8) | udp[1],
-			ip[16], ip[17], ip[18], ip[19], (udp[2] << 8) | udp[3],
-			udpLength);
-		for (int i = 0; i < 4 && i < lengthPayloadBytes; i++)
-			printf(" %02x", ptr[i]);
-		printf("\n");
-	}
-
-	if (isRTP) {
-		ptr += 12;
-		lengthPayloadBytes -= 12;
-	}
-
-	if (lengthPayloadBytes < 188)
+	if (u.payloadBytes < 188)
 		return NULL; /* No complete transport packets */
 
-	process_transport_buffer(ctx, ptr, lengthPayloadBytes);
+	process_transport_buffer(ctx, u.payload, u.payloadBytes);
 
 	return NULL;
 }
@@ -350,11 +288,12 @@ static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char
 
 }
 
-static void process_pcap_input(struct tool_ctx_s *ctx)
+/* Returns 0 once the user stops us, else -1 if the interface can't be opened. */
+static int process_pcap_input(struct tool_ctx_s *ctx)
 {
 	if (ltntstools_source_pcap_alloc(&ctx->src_pcap, ctx, &pcap_callbacks, ctx->iname, ctx->pcap_filter, (4 * 1024 * 1024)) < 0) {
 		fprintf(stderr, "Failed to open source_pcap interface, check permissions (sudo) or syntax.\n");
-		return;
+		return -1;
 	}
 
 	while (gRunning) {
@@ -362,6 +301,7 @@ static void process_pcap_input(struct tool_ctx_s *ctx)
 	}
 
 	ltntstools_source_pcap_free(ctx->src_pcap);
+	return 0;
 }
 
 static void *_avio_raw_callback(void *userContext, const uint8_t *pkts, int packetCount)
@@ -472,7 +412,7 @@ int smpte2038_inspector(int argc, char *argv[])
 	} else
 	if (ctx->mode == MODE_SOURCE_PCAP) {
 		printf("Mode: PCAP\n");
-		process_pcap_input(ctx);
+		ret = process_pcap_input(ctx);
 	}
 
 	if (ctx->pe) {
