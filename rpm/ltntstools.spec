@@ -80,6 +80,11 @@ A tool to capture, inspect or monitor MPEG-TS files and streams.
   tstools_nic_monitor: MCP find_streams_with_errors no longer returns healthy streams
   tstools_rtmp_analyzer: Now builds and runs on MacOS, and no longer uses deprecated FFmpeg calls. Removed -refcount.
   tstools_rtmp_analyzer: Fix the audio to video offset when audio is ahead, and out of bounds reads on audio-only or video-only streams.
+  tstools_smpte2038_inspector: Exit with an error when the input can't be opened, instead of hanging.
+  tstools_smpte2038_inspector: Fix out of bounds reads on truncated or malformed packets in capture mode.
+  tstools_smpte2038_inspector: Auto-detect the SMPTE2038 pid in services that have no video.
+  tstools_smpte2038_inspector: Support capture from ethernet interfaces on MacOS, not just loopback.
+  all: Tools reading files or urls no longer see duplicate packets, or false packet loss, when the last read is short.
 
 * Tue Dec 22 2026 Steven Toth <steven.toth@ltnglobal.com>
 - v1.52.0

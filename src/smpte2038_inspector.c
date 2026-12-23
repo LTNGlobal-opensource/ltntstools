@@ -52,14 +52,38 @@ static void signal_handler(int signum)
 
 static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char *buf, int byteCount);
 
-#ifdef __APPLE__
-#define iphdr ip
-/* MacOS doesn't give us an etherher, but a loophead 4 byte header instead */
-#define LINK_HEADER_BYTES 4
-#endif
-#ifdef __linux__
-#define LINK_HEADER_BYTES ((int)sizeof(struct ether_header))
-#endif
+#define ETHERNET_HEADER_BYTES 14
+#define LOOPBACK_HEADER_BYTES 4
+#define IP_HEADER_BYTES 20
+#define UDP_HEADER_BYTES 8
+
+/* Finds the IP header of a captured IPv4/UDP packet. Network interfaces give us an
+ * ethernet header first. On MacOS, loopback gives us a 4 byte 02 00 00 00 header instead.
+ * They can't be confused: byte 13 is 0x00 for ethernet, and 0x11 (UDP) for loopback.
+ * Returns the offset of the IP header, with complete IP and UDP headers present,
+ * else -1 when the packet isn't something we can use.
+ */
+static int find_ip_header(const uint8_t *pkt, int capturedBytes)
+{
+	static const uint8_t loopback[LOOPBACK_HEADER_BYTES] = { 0x02, 0x00, 0x00, 0x00 };
+	int offset = -1;
+
+	if (capturedBytes >= ETHERNET_HEADER_BYTES && pkt[12] == 0x08 && pkt[13] == 0x00)
+		offset = ETHERNET_HEADER_BYTES;
+	else
+	if (capturedBytes >= LOOPBACK_HEADER_BYTES && memcmp(pkt, loopback, sizeof(loopback)) == 0)
+		offset = LOOPBACK_HEADER_BYTES;
+
+	if (offset < 0 || capturedBytes < offset + IP_HEADER_BYTES + UDP_HEADER_BYTES)
+		return -1;
+
+	if (pkt[offset] != 0x45) /* Check this is a IP header version 4, 20 bytes long */
+		return -1;
+	if (pkt[offset + 9] != IPPROTO_UDP)
+		return -1;
+
+	return offset;
+}
 
 static void *source_pcap_raw_cb(void *userContext, const struct pcap_pkthdr *hdr, const u_char *pkt)
 {
@@ -68,91 +92,45 @@ static void *source_pcap_raw_cb(void *userContext, const struct pcap_pkthdr *hdr
 	/* Only caplen bytes are present in pkt. The packet's own length on the wire (len),
 	 * and the lengths in its headers, can be larger, so never trust them for reads.
 	 */
-	int capturedPayloadBytes = (int)hdr->caplen -
-		(int)(LINK_HEADER_BYTES + sizeof(struct iphdr) + sizeof(struct udphdr));
-	if (capturedPayloadBytes < 0)
+	int offset = find_ip_header(pkt, hdr->caplen);
+	if (offset < 0)
 		return NULL;
 
-#ifdef __APPLE__
-	{
-		struct iphdr *iphdr = (struct iphdr *)((u_char *)pkt + LINK_HEADER_BYTES);
-		if (*(pkt + LINK_HEADER_BYTES) != 0x45) /* Check this is a IP header version 4, 20 bytes long */
-			return NULL;
-#endif
-#ifdef __linux__
-	struct ether_header *ethhdr = (struct ether_header *)pkt;
-	if (ntohs(ethhdr->ether_type) == ETHERTYPE_IP) {
-		struct iphdr *iphdr = (struct iphdr *)((u_char *)ethhdr + sizeof(struct ether_header));
-#endif
+	const uint8_t *ip = pkt + offset;
+	const uint8_t *udp = ip + IP_HEADER_BYTES;
+	const uint8_t *ptr = udp + UDP_HEADER_BYTES;
+	int capturedPayloadBytes = (int)hdr->caplen - (int)(ptr - pkt);
 
-#ifdef __APPLE__
-		if (iphdr->ip_p != IPPROTO_UDP)
-			return NULL;
-#endif
-#ifdef __linux__
-		if (iphdr->protocol != IPPROTO_UDP)
-			return NULL;
-#endif
+	int udpLength = (udp[4] << 8) | udp[5];
+	int lengthPayloadBytes = udpLength - UDP_HEADER_BYTES;
+	if (lengthPayloadBytes < 0)
+		return NULL; /* Malformed */
 
-		struct udphdr *udphdr = (struct udphdr *)((u_char *)iphdr + sizeof(struct iphdr));
-		uint8_t *ptr = (uint8_t *)((uint8_t *)udphdr + sizeof(struct udphdr));
+	/* Decide this from the full length, before any truncated payload is trimmed. */
+	int isRTP = (lengthPayloadBytes > 12) && ((lengthPayloadBytes - 12) % 188 == 0);
 
-#ifdef __linux__
-		int lengthPayloadBytes = ntohs(udphdr->len) - (int)sizeof(struct udphdr);
-#endif
-#ifdef __APPLE__
-		int lengthPayloadBytes = ntohs(udphdr->uh_ulen) - (int)sizeof(struct udphdr);
-#endif
-		if (lengthPayloadBytes < 0)
-			return NULL; /* Malformed */
+	if (lengthPayloadBytes > capturedPayloadBytes)
+		lengthPayloadBytes = capturedPayloadBytes;
 
-		/* Decide this from the full length, before any truncated payload is trimmed. */
-		int isRTP = (lengthPayloadBytes > 12) && ((lengthPayloadBytes - 12) % 188 == 0);
-
-		if (lengthPayloadBytes > capturedPayloadBytes)
-			lengthPayloadBytes = capturedPayloadBytes;
-
-		if (ctx->verbose > 2) {
-			struct in_addr dstaddr, srcaddr;
-#ifdef __APPLE__
-			srcaddr.s_addr = iphdr->ip_src.s_addr;
-			dstaddr.s_addr = iphdr->ip_dst.s_addr;
-			char src[24], dst[24];
-			snprintf(src, sizeof(src), "%s:%d", inet_ntoa(srcaddr), ntohs(udphdr->uh_sport));
-			snprintf(dst, sizeof(dst), "%s:%d", inet_ntoa(dstaddr), ntohs(udphdr->uh_dport));
-#endif
-#ifdef __linux__
-			srcaddr.s_addr = iphdr->saddr;
-			dstaddr.s_addr = iphdr->daddr;
-			char src[24], dst[24];
-			snprintf(src, sizeof(src), "%s:%d", inet_ntoa(srcaddr), ntohs(udphdr->source));
-			snprintf(dst, sizeof(dst), "%s:%d", inet_ntoa(dstaddr), ntohs(udphdr->dest));
-#endif
-
-			printf("%s -> %s : %4d :",
-				src, dst,
-#ifdef __APPLE__
-				ntohs(udphdr->uh_ulen)
-#endif
-#ifdef __linux__
-				ntohs(udphdr->len)
-#endif
-				);
-			for (int i = 0; i < 4 && i < lengthPayloadBytes; i++)
-				printf(" %02x", ptr[i]);
-			printf("\n");
-		}
-
-		if (isRTP) {
-			ptr += 12;
-			lengthPayloadBytes -= 12;
-		}
-
-		if (lengthPayloadBytes < 188)
-			return NULL; /* No complete transport packets */
-
-		process_transport_buffer(ctx, ptr, lengthPayloadBytes);
+	if (ctx->verbose > 2) {
+		printf("%d.%d.%d.%d:%d -> %d.%d.%d.%d:%d : %4d :",
+			ip[12], ip[13], ip[14], ip[15], (udp[0] << 8) | udp[1],
+			ip[16], ip[17], ip[18], ip[19], (udp[2] << 8) | udp[3],
+			udpLength);
+		for (int i = 0; i < 4 && i < lengthPayloadBytes; i++)
+			printf(" %02x", ptr[i]);
+		printf("\n");
 	}
+
+	if (isRTP) {
+		ptr += 12;
+		lengthPayloadBytes -= 12;
+	}
+
+	if (lengthPayloadBytes < 188)
+		return NULL; /* No complete transport packets */
+
+	process_transport_buffer(ctx, ptr, lengthPayloadBytes);
 
 	return NULL;
 }
@@ -327,15 +305,17 @@ static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char
 				uint16_t smpte2038pid = 0;
 				while (ltntstools_pat_enum_services_smpte2038(pat, &e, &pmt, &smpte2038pid) == 0) {
 
+					printf("DEBUG: Found program %5d, smpte2038 pid 0x%04x, ",
+						pmt->program_number,
+						smpte2038pid);
+
+					/* The video pid is only informational, a service may not have one. */
 					uint8_t estype;
 					uint16_t videopid;
 					if (ltntstools_pmt_query_video_pid(pmt, &videopid, &estype) < 0)
-						continue;
-
-					printf("DEBUG: Found program %5d, smpte2038 pid 0x%04x, video pid 0x%04x\n",
-						pmt->program_number,
-						smpte2038pid,
-						videopid);
+						printf("no video pid\n");
+					else
+						printf("video pid 0x%04x\n", videopid);
 
 					ctx->smpte2038PID = smpte2038pid;
 					break; /* TODO: We only support the first SCTE35 pid (SPTS) */

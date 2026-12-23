@@ -27,6 +27,7 @@ enable_testing()
 add_subdirectory(tests/rest)
 add_subdirectory(tests/rtmp)
 add_subdirectory(tests/smpte2038)
+add_subdirectory(tests/avio)
 
 option(ENABLE_DEBUG "Define DEBUG=1 (debug build)" OFF)
 option(ENABLE_NTT "Enable the NBA Tissot timing inspector (needs libntt)" OFF)

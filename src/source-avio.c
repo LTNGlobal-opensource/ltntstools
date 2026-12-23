@@ -74,10 +74,15 @@ static void *avio_thread_func(void *p)
 				printf("%02x ", buf[i]);
 			printf("\n");
 		}
-		if (ctx->callbacks.raw) {
+
+		/* A read can be short, typically at the end of a file. The rest of buf is
+		 * left over from the previous read, so only pass on what we just read.
+		 */
+		int packetCount = (rlen - boffset) / 188;
+		if (ctx->callbacks.raw && packetCount > 0) {
 			struct timeval nowtv;
 			gettimeofday(&nowtv, NULL);
-			ctx->callbacks.raw(ctx->userContext, buf + boffset, (blen - boffset) / 188, &nowtv);
+			ctx->callbacks.raw(ctx->userContext, buf + boffset, packetCount, &nowtv);
 		}
 	}
 	if (ctx->callbacks.status) {
