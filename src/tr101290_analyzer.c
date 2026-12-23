@@ -57,8 +57,8 @@ void *cb_notify(void *userContext, struct ltntstools_tr101290_alarm_s *array, in
 
 	free((struct ltntstools_tr101290_alarm_s *)array);
 
-	/* For fun, collect the entire summary in txt format. */
-	if (ctx->verbose > 1) {
+	/* The state of every event, not just those that changed. */
+	if (ctx->verbose > 0) {
 		ltntstools_tr101290_summary_report_dprintf(ctx->trhdl, STDOUT_FILENO);
 	}
 
@@ -67,7 +67,7 @@ void *cb_notify(void *userContext, struct ltntstools_tr101290_alarm_s *array, in
 
 static void process_transport_buffer(struct tool_ctx_s *ctx, const unsigned char *buf, int byteCount)
 {
-	if (ctx->verbose > 2) {
+	if (ctx->verbose > 1) {
 		printf("tr101290 sending %d bytes\n", byteCount);
 	}
 
@@ -87,7 +87,7 @@ static void *source_pcap_raw_cb(void *userContext, const struct pcap_pkthdr *hdr
 	if (pcap_udp_parse(pkt, hdr->caplen, &u) < 0)
 		return NULL;
 
-	if (ctx->verbose > 2)
+	if (ctx->verbose > 1)
 		pcap_udp_print(&u);
 
 	if (u.payloadBytes < 188)
@@ -122,7 +122,7 @@ static int process_pcap_input(struct tool_ctx_s *ctx)
 static void *_avio_raw_callback(void *userContext, const uint8_t *pkts, int packetCount)
 {
 	struct tool_ctx_s *ctx = (struct tool_ctx_s *)userContext;
-	if (ctx->verbose > 2) {
+	if (ctx->verbose > 1) {
 		printf("AVIO packet %d bytes\n", packetCount * 188);
 	}
 	process_transport_buffer(ctx, pkts, packetCount * 188);
@@ -181,7 +181,8 @@ static void usage(const char *progname)
 	printf("                       Eg: eno2    (Also see -F)\n");
 	printf("     DON'T PASS A FILTER WITH MPTS or something with multiple different streams - be very specific, one stream one program\n");
 	printf("  -F exact pcap filter. Eg 'host 227.1.20.80 && udp port 4001'\n");
-	printf("  -v Increase level of verbosity.\n");
+	printf("  -v Also print a summary of every event, each time any of them are reported.\n");
+	printf("     Use -v -v to also print details of the packets received.\n");
 	printf("  -h Display command line help.\n");
 	printf("\nExample:\n");
 	printf("  sudo ./tstools_tr101290_analyzer -i eno2 -F 'host 227.1.20.80 && udp port 4001'\n");
@@ -220,7 +221,8 @@ int tr101290_analyzer(int argc, char *argv[])
 	}
 
 	if (ctx->iname == NULL) {
-		fprintf(stderr, "-i is mandatory.\n");
+		usage(argv[0]);
+		fprintf(stderr, "\n-i is mandatory.\n");
 		exit(1);
 	}
 

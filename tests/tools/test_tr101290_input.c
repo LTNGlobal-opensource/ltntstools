@@ -8,6 +8,14 @@ static ssize_t record_write(void *hdl, const uint8_t *pkts, size_t count, struct
 }
 #define ltntstools_tr101290_write record_write
 
+static int summaries;
+static int record_summary(void *hdl, int fd)
+{
+	summaries++;
+	return 0;
+}
+#define ltntstools_tr101290_summary_report_dprintf record_summary
+
 #include "tr101290_analyzer.c"
 
 static void feed(const struct pcap_pkthdr *hdr, const u_char *pkt)
@@ -30,6 +38,71 @@ static void test_rtp_url(void)
 	CHECK(packetsWritten == 2 && firstByte == 0x47);
 }
 
+/* Runs f with stdout and stderr in a file. Returns its exit status, and the text. */
+static int capture_output(void (*f)(void), char *text, int size)
+{
+	FILE *out = tmpfile();
+	if (!out) {
+		fprintf(stderr, "FAIL: can't create a temporary file\n");
+		exit(1);
+	}
+	fflush(NULL);
+	pid_t pid = fork(); /* Errors call exit() */
+	if (pid == 0) {
+		dup2(fileno(out), STDOUT_FILENO);
+		dup2(fileno(out), STDERR_FILENO);
+		f();
+		exit(0);
+	}
+	int status = 0;
+	CHECK(pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status));
+	rewind(out);
+	int bytes = fread(text, 1, size - 1, out);
+	text[bytes] = 0;
+	fclose(out);
+	return WEXITSTATUS(status);
+}
+
+static void no_arguments(void)
+{
+	char *argv[] = { "tstools_tr101290_analyzer", NULL };
+	optind = 1;
+	tr101290_analyzer(1, argv);
+}
+
+static void test_usage(void)
+{
+	char text[4096];
+	CHECK(capture_output(no_arguments, text, sizeof(text)) == 1);
+	CHECK(strstr(text, "Usage:") != NULL);
+	CHECK(strstr(text, "-i is mandatory") != NULL);
+	CHECK(strstr(text, "-v -v") != NULL);
+}
+
+static int verbose;
+static void send_packet(void)
+{
+	uint8_t pkt[188] = { 0x47 };
+	struct tool_ctx_s ctx = { .verbose = verbose };
+	_avio_raw_callback(&ctx, pkt, 1);
+}
+
+/* None: only the events. -v: and the summary. -v -v: and the packets. */
+static void test_verbosity(void)
+{
+	for (verbose = 0; verbose <= 3; verbose++) {
+		struct tool_ctx_s ctx = { .verbose = verbose };
+		summaries = 0;
+		cb_notify(&ctx, NULL, 0);
+		CHECK(summaries == (verbose >= 1));
+
+		char text[4096];
+		CHECK(capture_output(send_packet, text, sizeof(text)) == 0);
+		CHECK((strstr(text, "AVIO packet 188 bytes") != NULL) == (verbose >= 2));
+		CHECK((strstr(text, "tr101290 sending 188 bytes") != NULL) == (verbose >= 2));
+	}
+}
+
 int main(void)
 {
 	char *url[] = { "-i", "test.ts", NULL };
@@ -42,6 +115,8 @@ int main(void)
 
 	test_captures(feed);
 	test_rtp_url();
+	test_usage();
+	test_verbosity();
 
 	printf("%d failures\n", failures);
 	return failures ? 1 : 0;
